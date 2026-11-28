@@ -35,18 +35,20 @@ def _ev(ins, symbol="SYM", **kw):
     return Evidence(**base)
 
 
-def _info_payload(ins, symbol, flow=None, units=None, nav=None):
+def _info_payload(ins, symbol, flow=None, units=None, nav=None, cgr=None):
     d = {"insCode": ins, "lVal18AFC": symbol, "lVal30": f"name {symbol}",
          "cIsin": "IRO1TEST0001", "zTitad": 1000000, "etfIssuedUnit": units or 0,
          "etfUnitDeven": 0, "nav": nav}
     if flow is not None:
         d["flowTitle"] = flow
+    if cgr is not None:
+        d["cgrValCot"] = cgr
     return {"instrumentInfo": d}
 
 
 INFO = {
     TSE: _info_payload(TSE, "TSE1", flow="BOARD_TSE"),
-    IFB: _info_payload(IFB, "IFB1", flow="BOARD_IFB"),
+    IFB: _info_payload(IFB, "IFB1", flow="BOARD_IFB", cgr="F1"),
     FUND: _info_payload(FUND, "FUND1", flow="BOARD_TSE", units=5000, nav=123.4),
     UNM: _info_payload(UNM, "UNM1", flow="BOARD_UNMAPPED"),
     DUPA: _info_payload(DUPA, "DUP", flow="BOARD_TSE"),
@@ -94,7 +96,8 @@ def _company(repo, ins, symbol):
 
 def _eligible(repo, ins, symbol, market):
     label = {"TSE": "BOARD_TSE", "IFB": "BOARD_IFB", "IFB_BASE": "BOARD_BASE"}[market]
-    ev = _ev(ins, symbol, flow_title=label)
+    ev = _ev(ins, symbol, flow_title=label,
+             cgr_val_cot=("F1" if market == "IFB" else None))
     repo.upsert_universe(ev, classify(ev, MAPPING))
     _company(repo, ins, symbol)
 
@@ -102,7 +105,7 @@ def _eligible(repo, ins, symbol, market):
 # ---------------------------------------------------------------- classifier
 def test_tse_and_ifb_mapping_eligible():
     assert classify(_ev(TSE, "TSE1", flow_title="BOARD_TSE"), MAPPING).decision == "eligible"
-    c = classify(_ev(IFB, "IFB1", flow_title="BOARD_IFB"), MAPPING)
+    c = classify(_ev(IFB, "IFB1", flow_title="BOARD_IFB", cgr_val_cot="F1"), MAPPING)
     assert (c.decision, c.market, c.kind) == ("eligible", "IFB", "ordinary_equity")
     c = classify(_ev(IFB, "BASE1", flow_title="BOARD_BASE"), MAPPING)
     assert (c.decision, c.market, c.kind) == ("eligible", "IFB_BASE", "ordinary_equity")
@@ -260,12 +263,14 @@ def test_futures_title_vs_company_name():
 
 def test_commodity_and_other_non_equity():
     for name, sym in (("سلف استاندارد لوله جلواگزوز", "عموتور"),
-                      ("سلف موازي برق گيلان061", "سبرق061"),
-                      ("زعفران0510نگين وحدت جام(پ)", "زعف0510پ20"),
+                      ("زعفران0510نگين وحدت جام(پ)", "زعف0510پ20")):
+        c = classify(_ev("11", sym, name=name, mw_flow=7), MAPPING)
+        assert (c.decision, c.market, c.category) == ("excluded", "COMMODITY", "commodity_instrument"), name
+    for name, sym in (("سلف موازي برق گيلان061", "سبرق061"),
                       ("بار پايه هفته 9 کوچک مقياس", "بارپايه هفتگي 1405"),
                       ("كم باري آذر", "كم باري ماهانه 140")):
-        c = classify(_ev("11", sym, name=name, mw_flow=7), MAPPING)
-        assert (c.decision, c.category) == ("excluded", "commodity_instrument"), name
+        c = classify(_ev("11", sym, name=name, mw_flow=6), MAPPING)
+        assert (c.decision, c.market, c.category) == ("excluded", "ENERGY", "energy_instrument"), name
     c = classify(_ev("11", "تسه1405", name="امتياز تسهيلات مسكن سال1405",
                      flow_title="BOARD_IFB", mw_flow=2), MAPPING)
     assert (c.decision, c.category) == ("excluded", "other_non_equity")
