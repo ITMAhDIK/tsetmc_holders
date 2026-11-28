@@ -125,7 +125,9 @@ def fetch_metrics(db_path: Path) -> dict:
             """SELECT COUNT(*),
                       SUM(CASE WHEN from_cache=0 THEN 1 ELSE 0 END),
                       SUM(CASE WHEN outcome='ok' THEN 1 ELSE 0 END),
-                      SUM(CASE WHEN outcome='error' THEN 1 ELSE 0 END)
+                      SUM(CASE WHEN outcome='error' THEN 1 ELSE 0 END),
+                      SUM(CASE WHEN outcome='not_found' THEN 1 ELSE 0 END),
+                      COUNT(DISTINCT CASE WHEN outcome='ok' AND from_cache=0 THEN ins_code END)
                FROM fetch_log
                WHERE ins_code IN (SELECT ins_code FROM _stress_live_keep)"""
         ).fetchone()
@@ -134,6 +136,8 @@ def fetch_metrics(db_path: Path) -> dict:
             "network_requests_not_from_cache": int(row[1] or 0),
             "successful_fetches": int(row[2] or 0),
             "failed_fetches": int(row[3] or 0),
+            "not_found_fetches": int(row[4] or 0),
+            "symbols_with_successful_network_fetch": int(row[5] or 0),
         }
     finally:
         conn.close()
@@ -262,6 +266,12 @@ def run(args) -> dict:
             raise RuntimeError(
                 f"expected {args.symbols} completed checkpoints after resume; got {completed_final}. "
                 f"failed checkpoints={failed_final}"
+            )
+        if metrics["symbols_with_successful_network_fetch"] < args.symbols:
+            raise RuntimeError(
+                f"expected at least one successful non-cache TSETMC fetch per selected symbol; "
+                f"only {metrics['symbols_with_successful_network_fetch']} of {args.symbols} symbols "
+                "had a successful network fetch"
             )
         if integrity_final != "ok":
             raise RuntimeError(f"SQLite integrity after resume: {integrity_final}")
