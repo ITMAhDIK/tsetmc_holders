@@ -233,28 +233,21 @@ def counts_summary(repo: Repository) -> dict:
     }
 
 
-def run_equities(repo: Repository, cfg: Config, process_fn, log=None, limit: int | None = None) -> dict:
-    """Download the eligible universe with immediate per-stock export.
+def run_equities(repo: Repository, cfg: Config, process_fn, log=None, limit: int | None = None, *,
+                 workers: int = 1, max_queue: int | None = None) -> dict:
+    """Download the stored eligible universe with bounded symbol workers.
 
-    ``process_fn(ins_code)`` is ``Pipeline.process`` in production and
-    a stub in tests; it must return an object with ``status``,
-    ``symbol`` and ``ins_code`` attributes (``SymbolResult``).
-    A symbol already completed (same params) is not reprocessed: its
-    workbook is exported only when missing, which is also how a
-    restart recovers completed-but-unexported stocks.  Under
-    --update (cfg.incremental_update) a completed symbol IS
-    reprocessed, with every per-stage coverage rule intact, so only
-    uncovered, failed, and recent dates are requested.
+    Each symbol is checkpointed by Pipeline.process. Export remains on the
+    coordinator thread and starts as soon as that symbol finishes.
     """
+    from services.worker_pool import BoundedWorkerPool
     log = log or get_logger()
+    if workers < 1:
+        raise ValueError("workers must be >= 1")
+    if max_queue is None:
+        max_queue = max(workers, workers * 2)
     eligible = repo.get_universe("eligible")
-    # Defense in depth for the gate: the download loop trusts stored
-    # rows, so re-apply the eligibility rule here.  A row whose kind or
-    # market disagrees with its decision (stale, hand-edited, or written
-    # by an older classifier) is dropped, never downloaded -- and
-    # Pipeline.process re-verifies each survivor through the gate
-    # before any request anyway.
-    from services.eligibility import ELIGIBLE_MARKETS, is_eligible_decision
+    from services.eligibility import is_eligible_decision
     kept = []
     for row in eligible:
         if is_eligible_decision(row["market"], row["kind"], row["decision"]):
@@ -263,13 +256,12 @@ def run_equities(repo: Repository, cfg: Config, process_fn, log=None, limit: int
             log.error("Equities: dropping stored row that fails the eligibility gate: "
                       "%s %s market=%s kind=%s decision=%s",
                       row["symbol"], row["ins_code"], row["market"], row["kind"], row["decision"])
-    eligible = kept
-    if limit:
-        eligible = eligible[:limit]
+    eligible = kept[:limit] if limit else kept
     summary = {"eligible": len(eligible), "downloaded": 0, "skipped": 0, "failed": [],
                "exported": 0, "export_failed": [], "remaining_download": 0, "remaining_export": 0}
+    jobs = []
     for row in eligible:
-        ins, market = row["ins_code"], row["market"]
+        ins = row["ins_code"]
         company = repo.get_company(ins)
         if company is None:
             summary["failed"].append(row["symbol"] or ins)
@@ -279,38 +271,65 @@ def run_equities(repo: Repository, cfg: Config, process_fn, log=None, limit: int
         completed = (prog and prog["status"] == "completed"
                      and prog["params_hash"] == cfg.params_hash() and not cfg.force_refresh
                      and not getattr(cfg, "incremental_update", False))
-        result = None
-        if not completed:
-            result = process_fn(ins)
-            if result.status == "completed":
-                summary["downloaded"] += 1
-            elif result.status == "skipped":
-                summary["skipped"] += 1
-                completed = True
-            else:
-                summary["failed"].append(getattr(result, "symbol", None) or row["symbol"] or ins)
-                log.error("Equities: download failed for %s: %s",
-                          getattr(result, "symbol", None) or row["symbol"], getattr(result, "error", None))
-                continue
-        else:
+        if completed:
             summary["skipped"] += 1
-        ex = repo.get_export_status(ins)
+            jobs.append((row, company, None))
+        else:
+            jobs.append((row, company, ins))
+
+    def export_if_needed(row, company):
+        ex = repo.get_export_status(row["ins_code"])
         need_export = not (ex and ex["status"] == "exported" and ex["output_path"]
                            and Path(ex["output_path"]).is_file())
         if need_export:
-            _path, ok, err = export_one(repo, cfg, company, market)
+            path, ok, err = export_one(repo, cfg, company, row["market"])
             if ok:
                 summary["exported"] += 1
-                log.info("Equities: exported %s -> %s", company["symbol"], _path)
+                log.info("Equities: exported %s -> %s", company["symbol"], path)
             else:
                 summary["export_failed"].append(company["symbol"])
-                log.error("Equities: export failed for %s: %s (download stands; retry with --export-pending)",
+                log.error("Equities: export failed for %s: %s (retry with --export-pending)",
                           company["symbol"], err)
+
+    to_process = []
+    for row, company, ins in jobs:
+        if ins is None:
+            export_if_needed(row, company)
+        else:
+            to_process.append((row, company, ins))
+
+    def consume(row, company, ins, result, error=None):
+        if error is not None:
+            summary["failed"].append(row["symbol"] or ins)
+            log.error("Equities: worker crashed for %s: %s", row["symbol"], error)
+            return
+        if result.status == "completed":
+            summary["downloaded"] += 1
+        elif result.status == "skipped":
+            summary["skipped"] += 1
+        else:
+            summary["failed"].append(getattr(result, "symbol", None) or row["symbol"] or ins)
+            log.error("Equities: download failed for %s: %s",
+                      getattr(result, "symbol", None) or row["symbol"], getattr(result, "error", None))
+            return
+        export_if_needed(row, company)
+
+    if workers == 1:
+        for row, company, ins in to_process:
+            try:
+                consume(row, company, ins, process_fn(ins))
+            except BaseException as exc:
+                consume(row, company, ins, None, exc)
+    else:
+        with BoundedWorkerPool(workers, max_queue, thread_name_prefix="tsetmc-equity") as pool:
+            for (row, company, ins), result, error in pool.map_unordered(
+                    lambda job: process_fn(job[2]), to_process):
+                consume(row, company, ins, result, error)
+
     rest = counts_summary(repo)
     summary["remaining_download"] = rest["remaining_download"]
     summary["remaining_export"] = rest["remaining_export"]
     return summary
-
 
 def export_pending(repo: Repository, cfg: Config, log=None) -> dict:
     """Export every completed-but-unexported eligible stock.  Takes no
