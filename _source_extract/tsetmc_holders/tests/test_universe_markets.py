@@ -1,7 +1,7 @@
 from decimal import Decimal
 
 from services.eligibility import is_eligible_decision
-from services.universe import Evidence, classify
+from services.universe import Evidence, classify, select_universe
 
 
 def test_flow_six_is_energy_and_flow_seven_is_commodity():
@@ -78,3 +78,29 @@ def test_commodity_and_energy_never_pass_ordinary_equity_gate():
     assert commodity.decision == energy.decision == "excluded"
     assert not is_eligible_decision(commodity.market, commodity.kind, commodity.decision)
     assert not is_eligible_decision(energy.market, energy.kind, energy.decision)
+
+
+
+def test_universe_report_separates_etf_ifb_ime_energy_and_review_segments():
+    evidences = [
+        Evidence(ins_code="ETF-1", symbol="ETF1", name="ETF", mw_flow=18,
+                 etf_issued_units=1000),
+        Evidence(ins_code="IFB-1", symbol="IFB1", name="شرکت فرابورسی",
+                 mw_flow=2, cgr_val_cot="F1"),
+        Evidence(ins_code="IME-1", symbol="COPPER", name="مس", mw_flow=7),
+        Evidence(ins_code="ENERGY-1", symbol="POWER", name="برق", mw_flow=6),
+        Evidence(ins_code="PRO-1", symbol="PRO", name="شرکت حرفه‌ای", mw_flow=19),
+    ]
+    result = select_universe(evidences, {})
+    counts = result.counts
+
+    assert counts["total_discovered"] == 5
+    assert counts["eligible_total"] == 2
+    assert counts["eligible_etf"] == 1
+    assert counts["eligible_by_market"] == {"FUNDS": 1, "IFB": 1}
+    assert counts["excluded_by_market"] == {"COMMODITY": 1, "ENERGY": 1}
+    assert counts["review_by_market"] == {"PROFESSIONAL": 1}
+    assert counts["excluded_by_category"] == {
+        "commodity_instrument": 1, "energy_instrument": 1
+    }
+    assert counts["review_by_category"] == {"unclassified": 1}
