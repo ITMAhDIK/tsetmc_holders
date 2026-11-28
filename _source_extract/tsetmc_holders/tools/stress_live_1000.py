@@ -22,9 +22,13 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
+from config import Config
 from database.repository import Repository
 from database.sqlite import connect
+from providers.tsetmc import endpoints as tsetmc_endpoints
+from providers.tsetmc.models import InstrumentRef
 from services.eligibility import is_eligible_decision
+from utils.text import normalize_fa
 
 
 def backup_read_only(source: Path, destination: Path) -> None:
@@ -60,6 +64,31 @@ def prepare_copy(db_path: Path, symbol_count: int) -> list[str]:
                 f"found {len(selected)}. Run discovery first or lower --symbols."
             )
         ins_codes = [row["ins_code"] for row in selected]
+
+        # run_equities expects a companies row for every selected instrument.
+        # Rehydrate missing derived rows from the already-verified universe
+        # metadata, on this disposable copy only; this requires no provider
+        # request and never changes the original source database.
+        cfg = Config(db_path=db_path)
+        for row in selected:
+            if repo.get_company(row["ins_code"]) is not None:
+                continue
+            symbol = (row["symbol"] or "").strip()
+            if not symbol:
+                raise RuntimeError(
+                    f"eligible instrument {row['ins_code']} has no symbol in equity_universe"
+                )
+            ref = InstrumentRef(
+                ins_code=row["ins_code"],
+                symbol=symbol,
+                name=row["name"],
+                cisin=row["cisin"],
+            )
+            repo.upsert_company(
+                ref,
+                normalize_fa(symbol),
+                tsetmc_endpoints.instrument_info(cfg, row["ins_code"]),
+            )
 
         # Only the disposable copy is narrowed to this exact set.
         conn.execute(
