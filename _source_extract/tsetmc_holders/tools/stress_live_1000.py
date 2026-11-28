@@ -60,7 +60,7 @@ def prepare_copy(db_path: Path, symbol_count: int) -> list[str]:
                 break
         if len(selected) != symbol_count:
             raise RuntimeError(
-                f"need {symbol_count} eligible instruments with company rows in the source DB; "
+                f"need {symbol_count} eligible instruments in equity_universe; "
                 f"found {len(selected)}. Run discovery first or lower --symbols."
             )
         ins_codes = [row["ins_code"] for row in selected]
@@ -308,6 +308,11 @@ def run(args) -> dict:
             raise RuntimeError(f"SQLite integrity after resume: {integrity_final}")
 
         source_stat_after = source.stat()
+        if (
+            source_stat_before.st_size != source_stat_after.st_size
+            or source_stat_before.st_mtime_ns != source_stat_after.st_mtime_ns
+        ):
+            raise RuntimeError("original source database changed during the live stress test")
         result = {
             "status": "passed",
             "mode": "live TSETMC requests + production Pipeline + bounded workers + central SQLite writer",
