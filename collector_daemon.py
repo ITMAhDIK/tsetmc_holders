@@ -1,8 +1,8 @@
 """Always-on, restart-safe TSETMC incremental collector supervisor.
 
-The supervisor intentionally runs the existing collector serially. The
-collector's SQLite database is the source of truth shared with Tloomberg;
-the site's existing refresh worker rebuilds its read-side projections.
+The source SQLite database is the exact file configured by Tloomberg's
+MARKET_SOURCE_DB_PATH. No fallback database is ever created. Runtime state,
+logs and exports live separately under TSETMC_DATA_DIR.
 """
 from __future__ import annotations
 
@@ -25,7 +25,9 @@ APP_DIR = Path(os.getenv("TSETMC_APP_DIR", "/app"))
 DATA_DIR = Path(os.getenv("TSETMC_DATA_DIR", "/data"))
 STATE_PATH = Path(os.getenv("TSETMC_STATE_PATH", str(DATA_DIR / "state/collector-state.json")))
 LOCK_PATH = Path(os.getenv("TSETMC_LOCK_PATH", str(DATA_DIR / "state/collector.lock")))
-DB_PATH = Path(os.getenv("TSETMC_DB_PATH", str(DATA_DIR / "market.sqlite")))
+# Deliberately no default filename: this must be supplied from the site's
+# MARKET_SOURCE_DB_PATH and point to the existing source database.
+DB_PATH = Path(os.getenv("MARKET_SOURCE_DB_PATH") or os.getenv("TSETMC_DB_PATH") or "/__missing_source_db__")
 OUTPUT_DIR = Path(os.getenv("TSETMC_OUTPUT_DIR", str(DATA_DIR / "output")))
 LOG_DIR = Path(os.getenv("TSETMC_LOG_DIR", str(DATA_DIR / "logs")))
 MARKET_MAPPING = Path(os.getenv("TSETMC_EQUITY_MARKETS", str(APP_DIR / "equity_markets.json")))
@@ -210,11 +212,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     if not MARKET_MAPPING.is_file():
         _log(f"ERROR: required market mapping not found: {MARKET_MAPPING}")
         return 2
+    if not DB_PATH.is_absolute():
+        _log(f"ERROR: MARKET_SOURCE_DB_PATH must be an absolute path: {DB_PATH}")
+        return 2
     if not DB_PATH.parent.is_dir():
-        _log(f"ERROR: database directory not found: {DB_PATH.parent}")
+        _log(f"ERROR: source database directory is not mounted: {DB_PATH.parent}")
         return 2
     if not DB_PATH.is_file():
-        _log(f"ERROR: existing source database not found: {DB_PATH}; refusing to create a new empty database")
+        _log(f"ERROR: existing Tloomberg source database not found: {DB_PATH}; refusing to create a new empty database")
         return 2
 
     for sig in (signal.SIGINT, signal.SIGTERM):
@@ -223,7 +228,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         with singleton_lock(LOCK_PATH):
             state = _load_state(STATE_PATH)
-            _log(f"started; db={DB_PATH}; cycle={CYCLE_SECONDS}s; discovery={DISCOVERY_SECONDS}s")
+            _log(f"started; MARKET_SOURCE_DB_PATH={DB_PATH}; cycle={CYCLE_SECONDS}s; discovery={DISCOVERY_SECONDS}s")
             while not STOP.is_set():
                 cycle_started = time.monotonic()
                 state = run_cycle(state=state)
