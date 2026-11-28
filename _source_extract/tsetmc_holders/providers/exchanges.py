@@ -53,11 +53,11 @@ class ExchangeHTTPClient:
     def __exit__(self, exc_type, exc, tb):
         self.close()
 
-    def _request(self, method: str, url: str, *, params=None, json_body=None) -> Any:
+    def _request(self, method: str, url: str, *, params=None, json_body=None, headers=None) -> Any:
         last_error = None
         for attempt in range(self.max_retries + 1):
             try:
-                response = self.client.request(method, url, params=params, json=json_body)
+                response = self.client.request(method, url, params=params, json=json_body, headers=headers)
                 if response.status_code in (429, 502, 503, 504):
                     retry_after = self._retry_after(response.headers.get("Retry-After"))
                     if attempt < self.max_retries:
@@ -102,7 +102,8 @@ class ExchangeHTTPClient:
 
     def post_ime(self, method: str, payload: dict) -> list[dict]:
         url = f"{IME_BASE}/{method}"
-        result = self._request("POST", url, json_body=payload)
+        result = self._request("POST", url, json_body=payload,
+                               headers={"Content-Type": "application/json; charset=utf-8"})
         if not isinstance(result, dict) or "d" not in result:
             raise ExchangePayloadError("IME response is missing the expected 'd' wrapper", url=url)
         raw = result["d"]
