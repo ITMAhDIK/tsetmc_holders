@@ -450,7 +450,7 @@ class Pipeline:
         """Return only the refs the eligibility gate approves, dropping
         everything else before any processing starts.
 
-        Options, funds, debt, rights, futures, commodities and anything
+        Options, non-ETF funds, debt, rights, futures, commodities and anything
         unclassified never enter the run at all: they are not counted in
         the run total, never appear in the run, and never get a
         gate-skipped result. The gate check is the same one process_all
