@@ -3,9 +3,9 @@
 One authoritative check every collection entry point must pass BEFORE
 any price, issued-share, shareholder, or historical API request:
 
-    eligible = market in (TSE, IFB, IFB_BASE) AND kind == ordinary_equity
+    eligible = market in (TSE, IFB, IFB_BASE) AND kind in (ordinary_equity, exchange_traded_fund)
 
-Anything else -- a call or put option, a fund, a debt security, a right,
+Anything else -- a call or put option, a non-ETF fund, a debt security, a right,
 a future, a commodity instrument, an unclassified or ambiguous instrument,
 or an instrument with no classification evidence at all -- is refused.
 Unknown means ineligible: the gate never assumes an unclassified
@@ -77,9 +77,9 @@ def require_mapping(mapping_path) -> dict:
 
 
 def is_eligible_decision(market: str | None, kind: str | None, decision: str | None) -> bool:
-    """The eligibility rule, stated exactly: verified TSE/IFB/Base market
-    AND verified ordinary-equity type.  All three must hold."""
-    return decision == "eligible" and kind == "ordinary_equity" and market in ELIGIBLE_MARKETS
+    """Only verified ordinary shares and listed ETFs on TSE/IFB/Base pass."""
+    return (decision == "eligible" and kind in ("ordinary_equity", "exchange_traded_fund")
+            and market in ELIGIBLE_MARKETS)
 
 
 @dataclass
@@ -132,7 +132,7 @@ class EligibilityGate:
         reason = row.get("classification_reason") or (
             f"stored classification: market={market} kind={kind} decision={decision}")
         if not eligible:
-            reason = f"not an eligible ordinary equity: {reason}"
+            reason = f"not an eligible listed equity/ETF: {reason}"
         return GateDecision(row["ins_code"], row["symbol"], eligible, market, kind,
                             reason, "universe")
 
