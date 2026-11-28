@@ -116,11 +116,21 @@ def test_gate_allows_ordinary_equity(env, label, flow):
 
 
 # ------------------------------------------------------------------ 7, 8, 9: fund / debt / right
-def test_gate_blocks_fund(tmp_path):
+def test_gate_allows_verified_etf_units_on_ifb(env):
+    cfg, repo, client, _fake = env
+    ev = _ev(INS, "ETF1", "صندوق س.بازده مانا-د", "BOARD_IFB", 2, etf_issued_units=5000)
+    _seed(repo, ev)
+    repo.upsert_company(InstrumentRef(INS, "ETF1", ev.name), normalize_fa("ETF1"), "test://etf")
+    gate = EligibilityGate(repo, client, cfg, MAPPING)
+    decision = gate.check(INS)
+    assert (decision.eligible, decision.category, decision.market) == (True, "exchange_traded_fund", "IFB")
+
+
+def test_gate_still_blocks_non_etf_fund(tmp_path):
     cfg = make_cfg(tmp_path)
     repo = Repository(connect(cfg.db_path))
     _seed(repo, _ev("33333333333333333", "FUND1", "صندوق س.بازده مانا-د", "BOARD_IFB", 2,
-                    etf_issued_units=5000))
+                    nav=Decimal("9.9")))
     res = _pipe(cfg, repo, _no_network_client(cfg, repo)).process("FUND1")
     assert (res.status, res.gate_category) == ("skipped", "investment_fund")
     assert _fetch_log_count(repo) == 0
