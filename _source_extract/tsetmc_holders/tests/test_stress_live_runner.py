@@ -38,3 +38,43 @@ def test_count_completed_reads_only_the_selected_live_stress_symbols(tmp_path):
         conn.close()
 
     assert count_completed(db_path) == (1, 1)
+
+def test_prepare_copy_selects_verified_universe_even_when_company_rows_are_missing(tmp_path):
+    from tools.stress_live_1000 import prepare_copy
+    from database.sqlite import connect
+
+    db_path = tmp_path / "live-copy.sqlite"
+    conn = connect(db_path)
+    try:
+        conn.executemany(
+            """INSERT INTO equity_universe(
+                   ins_code,symbol,symbol_normalized,name,cisin,market,kind,decision,info_status
+               ) VALUES (?,?,?,?,?,?,?,?,?)""",
+            [
+                (
+                    f"1234567890123456{i}",
+                    f"TEST{i}",
+                    f"TEST{i}",
+                    f"Test Company {i}",
+                    f"IRO1TEST000{i}",
+                    "TSE",
+                    "ordinary_equity",
+                    "eligible",
+                    "ok",
+                )
+                for i in range(2)
+            ],
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    selected = prepare_copy(db_path, 2)
+
+    assert len(selected) == 2
+    conn = connect(db_path)
+    try:
+        assert conn.execute("SELECT COUNT(*) FROM _stress_live_keep").fetchone()[0] == 2
+        assert conn.execute("SELECT COUNT(*) FROM companies").fetchone()[0] == 0
+    finally:
+        conn.close()
