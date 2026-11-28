@@ -25,7 +25,7 @@ services:
       # Mount the parent directory at its identical absolute path. This is
       # necessary for the collector and site's read-only mounts to observe
       # the same SQLite -wal and -shm files.
-      - ${MARKET_SOURCE_DB_DIR:?${MARKET_SOURCE_DB_DIR must be the parent directory of MARKET_SOURCE_DB_PATH}}:${MARKET_SOURCE_DB_DIR:?${MARKET_SOURCE_DB_DIR must be the parent directory of MARKET_SOURCE_DB_PATH}}:rw
+      - ${MARKET_SOURCE_DB_DIR:?Set MARKET_SOURCE_DB_DIR to the DB parent directory}:${MARKET_SOURCE_DB_DIR:?Set MARKET_SOURCE_DB_DIR to the DB parent directory}:rw
       # Runtime state is separate from the market source DB.
       - collector_runtime:/data
     restart: unless-stopped
