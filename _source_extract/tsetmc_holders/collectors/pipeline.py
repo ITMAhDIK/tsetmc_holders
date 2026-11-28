@@ -474,29 +474,20 @@ class Pipeline:
         return kept
 
     def process_all(self, limit: int | None = None, on_complete=None,
-                    refs: list | None = None) -> list[SymbolResult]:
-        """Process every instrument in order, optionally notifying a
-        caller after each individual symbol finishes.
+                    refs: list | None = None, *, workers: int = 1,
+                    max_queue: int | None = None) -> list[SymbolResult]:
+        """Process symbols with bounded concurrency and ordered results.
 
-        ``refs`` supplies an explicit instrument list instead of fetching
-        the market watch (used by tests and by callers that already
-        resolved the list); ``limit`` still slices it.  With ``refs=None``
-        behaviour is exactly as before.
-
-        ``on_complete`` (when given) is called with the SymbolResult
-        immediately after that symbol's ``process()`` returns -- and, for
-        a symbol skipped as already completed, immediately after the
-        skipped result is created -- so the caller can export that
-        symbol's workbook without waiting for the whole batch.  It is
-        NOT called for failed results (a failed symbol must never be
-        exported as if it had succeeded).  If the callback raises, the
-        exception is logged, recorded on ``result.export_error``, and
-        processing continues with the next symbol: an export failure
-        must not falsely mark a successfully processed symbol as
-        failed, and the missing workbook remains recoverable because
-        a later run still treats the symbol as skipped-with-missing-
-        output.  With no callback, behaviour is exactly as before.
+        Each worker owns one symbol's pipeline/checkpoint lifecycle. The
+        Repository connection may be a WriterConnection, ensuring every SQL
+        statement is executed by the single central SQLite writer.
         """
+        from services.worker_pool import BoundedWorkerPool
+
+        if workers < 1:
+            raise ValueError("workers must be >= 1")
+        if max_queue is None:
+            max_queue = max(workers, workers * 2)
         if refs is None:
             self.log.info("Loading symbols")
             refs = list_all_instruments(self.client, self.cfg)
@@ -504,63 +495,74 @@ class Pipeline:
             self.log.info("Processing %d given instruments", len(refs))
         if limit:
             refs = refs[:limit]
-        # Drop everything the gate refuses before the run starts, so the
-        # run total counts eligible instruments only (see eligible_refs).
-        # The per-symbol gate check in the loop below stays as defence in
-        # depth: it always passes for pre-filtered refs.
         refs = self.eligible_refs(refs)
-        self.log.info("Instruments to process: %d", len(refs))
+        self.log.info("Instruments to process: %d (workers=%d, queue=%d)",
+                      len(refs), workers, max_queue)
         gate = getattr(self, "gate", None)
-        if gate is None:
-            self.log.warning("Pipeline running without an eligibility gate "
-                             "(direct construction; production entry points always attach one)")
-        results = []
+        results_by_index: dict[int, SymbolResult] = {}
+        pending: list[tuple[int, object]] = []
 
-        def _notify(result: SymbolResult) -> None:
-            # Gate-skipped results are never exported: a refused
-            # instrument must not gain a workbook from a rerun, even
-            # when it was completed by an earlier ungated run.
-            if result.gate_skipped:
-                return
-            if on_complete is None or result.status == "failed":
+        def notify(result: SymbolResult) -> None:
+            if result.gate_skipped or on_complete is None or result.status == "failed":
                 return
             try:
                 on_complete(result)
-            except Exception as e:  # export failure, not processing failure
-                result.export_error = f"{type(e).__name__}: {e}"
-                self.log.error("Export failed for %s (%s): %s", result.symbol, result.ins_code,
-                               result.export_error)
+            except Exception as exc:
+                result.export_error = f"{type(exc).__name__}: {exc}"
+                self.log.error("Export failed for %s (%s): %s", result.symbol,
+                               result.ins_code, result.export_error)
 
-        for i, ref in enumerate(refs, 1):
-            self.log.info("[%d/%d] %s", i, len(refs), ref.symbol)
-            # Gate first, before the completed-skip: an instrument
-            # completed by an earlier ungated run must still be refused
-            # (and never re-exported) once it is known to be ineligible.
+        # Eligibility and checkpoint decisions happen before scheduling. This
+        # prevents duplicate insCodes from being submitted twice and preserves
+        # the existing completed-symbol skip and resume semantics.
+        seen: set[str] = set()
+        unique_refs = []
+        for ref in refs:
+            if ref.ins_code not in seen:
+                seen.add(ref.ins_code)
+                unique_refs.append(ref)
+        refs = unique_refs
+
+        for index, ref in enumerate(refs, 1):
+            self.log.info("[%d/%d] %s", index, len(refs), ref.symbol)
+            decision = None
             if gate is not None:
                 decision = gate.check(ref.ins_code, mw_ref=ref)
                 if not decision.eligible:
-                    results.append(self._gate_skipped_result(ref.symbol or "", decision))
+                    results_by_index[index - 1] = self._gate_skipped_result(ref.symbol or "", decision)
                     continue
             prog = self.repo.get_progress(ref.ins_code)
-            # Incremental update (--update) re-enters a completed
-            # symbol here exactly as in process(): the gate above has
-            # already approved it, and process() applies the same
-            # exception before any request.
             if (prog and prog["status"] == "completed" and prog["params_hash"] == self.cfg.params_hash()
                     and not self.cfg.force_refresh
                     and not getattr(self.cfg, "incremental_update", False)):
                 skipped = SymbolResult(ref.symbol or "", ref.ins_code, "skipped")
-                if gate is not None:
-                    # The gate already approved this instrument above;
-                    # record its decision so batch summaries can count
-                    # eligible instruments by market.
+                if decision is not None:
                     skipped.gate_category, skipped.gate_market, skipped.gate_reason = (
                         decision.category, decision.market, decision.reason)
-                results.append(skipped)
-                self.log.info("Skipping %s: completed earlier", ref.symbol)
-                _notify(skipped)
-                continue
-            result = self.process(ref.ins_code)
-            results.append(result)
-            _notify(result)
-        return results
+                results_by_index[index - 1] = skipped
+                notify(skipped)
+            else:
+                pending.append((index - 1, ref))
+
+        def run_ref(ref):
+            return self.process(ref.ins_code)
+
+        if workers == 1:
+            # Preserve same-thread execution for callers using a plain sqlite3 connection.
+            for index, ref in pending:
+                result = run_ref(ref)
+                results_by_index[index] = result
+                notify(result)
+        else:
+            with BoundedWorkerPool(workers, max_queue, thread_name_prefix="tsetmc-symbol") as pool:
+                for (index, ref), result, error in pool.map_unordered(
+                        lambda pair: run_ref(pair[1]), pending):
+                    if error is not None:
+                        result = SymbolResult(symbol=ref.symbol or "", ins_code=ref.ins_code,
+                                              status="failed", error=f"{type(error).__name__}: {error}")
+                        self.log.error("Unhandled worker error for %s: %s", ref.symbol, error)
+                    results_by_index[index] = result
+                    notify(result)
+
+        return [results_by_index[i] for i in range(len(refs))]
+
