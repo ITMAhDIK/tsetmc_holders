@@ -12,10 +12,17 @@ import multiprocessing as mp
 import os
 import shutil
 import sqlite3
+import sys
 import tempfile
 import time
 from pathlib import Path
 from types import SimpleNamespace
+
+# Running this as a standalone script sets sys.path[0] to tests/, so add the
+# collector project root explicitly for package imports.
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
 
 from collectors.pipeline import Pipeline, SymbolResult
 from database.repository import Repository
