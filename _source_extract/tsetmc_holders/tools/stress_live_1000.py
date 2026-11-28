@@ -81,13 +81,23 @@ def prepare_copy(db_path: Path, symbol_count: int) -> list[str]:
             """DELETE FROM symbol_progress
                WHERE ins_code IN (SELECT ins_code FROM _stress_live_keep)"""
         )
+        # Remove only transient fetch coverage and HTTP response cache from
+        # the disposable copy. Historical observations/holdings are retained.
+        # This forces the load run to exercise real upstream requests rather
+        # than silently benchmarking cached responses or completed date coverage.
+        conn.execute(
+            """DELETE FROM collection_coverage
+               WHERE ins_code IN (SELECT ins_code FROM _stress_live_keep)"""
+        )
+        conn.execute("DELETE FROM http_cache")
+        conn.execute("DELETE FROM fetch_log")
         conn.commit()
         return ins_codes
     finally:
         conn.close()
 
 
-def count_completed(db_path: Path, selected_count: int) -> tuple[int, int]:
+def count_completed(db_path: Path) -> tuple[int, int]:
     conn = sqlite3.connect(str(db_path), timeout=10)
     try:
         completed, failed = conn.execute(
@@ -108,6 +118,27 @@ def integrity_check(db_path: Path) -> tuple[str, tuple | None]:
         result = conn.execute("PRAGMA integrity_check").fetchone()[0]
         checkpoint = conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
         return result, checkpoint
+    finally:
+        conn.close()
+
+
+def fetch_metrics(db_path: Path) -> dict:
+    conn = sqlite3.connect(str(db_path), timeout=30)
+    try:
+        row = conn.execute(
+            """SELECT COUNT(*),
+                      SUM(CASE WHEN from_cache=0 THEN 1 ELSE 0 END),
+                      SUM(CASE WHEN outcome='ok' THEN 1 ELSE 0 END),
+                      SUM(CASE WHEN outcome='error' THEN 1 ELSE 0 END)
+               FROM fetch_log
+               WHERE ins_code IN (SELECT ins_code FROM _stress_live_keep)"""
+        ).fetchone()
+        return {
+            "fetch_log_rows": int(row[0] or 0),
+            "network_requests_not_from_cache": int(row[1] or 0),
+            "successful_fetches": int(row[2] or 0),
+            "failed_fetches": int(row[3] or 0),
+        }
     finally:
         conn.close()
 
@@ -201,7 +232,7 @@ def run(args) -> dict:
             crash_after=(args.crash_after or None), db_path=copy_path,
             poll_seconds=args.poll_seconds,
         )
-        completed_before, failed_before = count_completed(copy_path, args.symbols)
+        completed_before, failed_before = count_completed(copy_path)
         integrity_after_crash, wal_after_crash = integrity_check(copy_path)
         if integrity_after_crash != "ok":
             raise RuntimeError(f"SQLite integrity after first pass: {integrity_after_crash}")
@@ -224,7 +255,8 @@ def run(args) -> dict:
             command, workdir / "resume-pass.log", crash_after=None,
             db_path=copy_path, poll_seconds=args.poll_seconds,
         )
-        completed_final, failed_final = count_completed(copy_path, args.symbols)
+        completed_final, failed_final = count_completed(copy_path)
+        metrics = fetch_metrics(copy_path)
         integrity_final, wal_final = integrity_check(copy_path)
         if second["return_code"] != 0:
             raise RuntimeError(
@@ -256,6 +288,7 @@ def run(args) -> dict:
             "resume_pass": second,
             "completed_after_resume": completed_final,
             "failed_after_resume": failed_final,
+            "network_metrics": metrics,
             "integrity_after_resume": integrity_final,
             "wal_checkpoint_after_resume": list(wal_final) if wal_final else None,
             "original_source_file_size_unchanged": source_stat_before.st_size == source_stat_after.st_size,
