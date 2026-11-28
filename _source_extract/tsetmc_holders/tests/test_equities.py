@@ -187,7 +187,7 @@ def test_option_like_symbol_without_title_is_review_not_option():
     # And neither signal alone: prefix on a non-derivatives board with a
     # neutral title is not option evidence at all.
     c = classify(_ev("4", "ضملت1027", name="Some Neutral Title",
-                     flow_title="BOARD_IFB", mw_flow=2), MAPPING)
+                     flow_title="BOARD_IFB", mw_flow=2, cgr_val_cot="F2"), MAPPING)
     assert (c.decision, c.category) == ("eligible", "ordinary_equity")
     c = classify(_ev("5", "طلا", name="صندوق س. كالاي پارسيان",
                      flow_title="BOARD_OTHER", mw_flow=3), MAPPING)
@@ -518,7 +518,7 @@ def test_classification_workbook_sheets_reconcile(env, tmp_path):
     cases = [
         ("1", "TSE1", "Company TSE1", "BOARD_TSE", 1, None, "eligible", "ordinary_equity"),
         ("2", "BASE1", "Company BASE1", "BOARD_BASE", 4, None, "eligible", "ordinary_equity"),
-        ("3", "IFB1", "Company IFB1", "BOARD_IFB", 2, None, "eligible", "ordinary_equity"),
+        ("3", "IFB1", "Company IFB1", "BOARD_IFB", 2, "F1", "eligible", "ordinary_equity"),
         ("4", "ضملت1027", "اختیارخ وبملت-2200-1405/10/23", "BOARD_OTHER", 3, "31", "excluded", "call_option"),
         ("5", "طملت1027", "اختیارف وبملت-2200-1405/10/23", "BOARD_OTHER", 3, "31", "excluded", "put_option"),
         ("6", "FUND1", "صندوق س.بازده مانا-د", "BOARD_IFB", 2, None, "excluded", "investment_fund"),
