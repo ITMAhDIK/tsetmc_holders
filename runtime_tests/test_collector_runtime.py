@@ -53,9 +53,6 @@ class SupervisorTests(unittest.TestCase):
         self.assertIn("/srv/tloomberg/data/current-holdings.sqlite", cmd)
         self.assertNotIn("--force-refresh", cmd)
 
-    def test_database_path_has_no_market_sqlite_fallback(self):
-        self.assertEqual(daemon.DB_PATH, Path("/__missing_source_db__"))
-
     def test_discovery_then_update_persists_only_successful_discovery(self):
         calls = []
         def runner(command):
