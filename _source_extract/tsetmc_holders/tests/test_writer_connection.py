@@ -46,3 +46,25 @@ def test_writer_isolates_failed_operation_and_continues(tmp_path):
         assert db.execute("SELECT COUNT(*) FROM t").fetchone()[0] == 2
     finally:
         db.close()
+
+
+def test_real_pipeline_can_run_through_central_writer(tmp_path):
+    import httpx
+    from collectors.pipeline import Pipeline
+    from database.repository import Repository
+    from database.sqlite import connect
+    from providers.tsetmc.client import TsetmcClient
+    from tests.conftest import FakeTsetmc, make_cfg
+
+    cfg = make_cfg(tmp_path)
+    writer = CentralSQLiteWriter(lambda: connect(cfg.db_path), queue_size=64, batch_size=16)
+    repo = Repository(WriterConnection(writer))
+    client = TsetmcClient(cfg, repo, transport=httpx.MockTransport(FakeTsetmc().handler), sleep=lambda _: None)
+    try:
+        result = Pipeline(cfg, repo, client).process("تست")
+        assert result.status == "completed", result.error
+        assert repo.get_progress("12345678901234567")["status"] == "completed"
+        assert repo.conn.execute("SELECT COUNT(*) FROM shareholder_holdings").fetchone()[0] > 0
+    finally:
+        client.close()
+        writer.close()
