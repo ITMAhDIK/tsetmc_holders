@@ -213,3 +213,49 @@ def test_repeated_energy_page_is_rejected_to_prevent_infinite_pagination(store):
         collector = EnergyMarketCollector(repo, client, page_size=1, max_pages=5)
         with pytest.raises(EnergyCollectorError):
             collector.collect_trade_day(date(2025, 3, 21))
+
+
+def test_exchange_collectors_persist_via_the_central_sqlite_writer(tmp_path):
+    from database.sqlite import connect
+    from database.writer import CentralSQLiteWriter
+    from database.writer_connection import WriterConnection
+
+    db_path = tmp_path / "writer-exchanges.sqlite"
+    bootstrap = connect(db_path)
+    bootstrap.close()
+    writer = CentralSQLiteWriter(
+        lambda: connect(db_path), queue_size=16, batch_size=8,
+        flush_interval_s=0.001,
+    )
+    writer_connection = WriterConnection(writer)
+    repo = MarketSegmentsRepository(writer_connection)
+    try:
+        repo.mark_checkpoint("ime", "trades_main", "2025-03-21", "running")
+        assert repo.upsert_ime_records("2025-03-21", "main", [{
+            "record_key": "IME-WRITER-1",
+            "symbol": "COPPER",
+            "price": "120000",
+            "total_price_thousand_rial": "1200000",
+            "raw": {"GoodsName": "Copper cathode"},
+        }]) == 1
+        repo.mark_checkpoint("ime", "trades_main", "2025-03-21", "completed",
+                             row_count=1, page_count=1)
+        assert repo.upsert_energy_trades("2025-03-21", "physical", [{
+            "record_key": "ENERGY-WRITER-1",
+            "auctionIdn": 76543,
+            "energySymbol": "POWER",
+            "totalValueRials": "1000000",
+            "raw": {"auctionIdn": 76543},
+        }]) == 1
+
+        assert repo.checkpoint_done("ime", "trades_main", "2025-03-21")
+        ime = writer_connection.execute(
+            "SELECT symbol,price,total_price_thousand_rial FROM ime_market_records"
+        ).fetchone()
+        energy = writer_connection.execute(
+            "SELECT auction_idn,energy_symbol,total_value_rials FROM energy_market_trades"
+        ).fetchone()
+        assert tuple(ime) == ("COPPER", "120000", "1200000")
+        assert tuple(energy) == ("76543", "POWER", "1000000")
+    finally:
+        writer_connection.close()
