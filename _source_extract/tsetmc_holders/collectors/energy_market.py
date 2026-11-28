@@ -70,7 +70,7 @@ def _has_next(response: dict, page: int, page_size: int, row_count: int) -> bool
 
 def _walk_pages(client: ExchangeHTTPClient, endpoint: str, *, page_size: int,
                 from_date: str | None = None, to_date: str | None = None,
-                max_pages: int = 100):
+                max_pages: int = 100, first_page_only: bool = False):
     if max_pages < 1 or page_size < 1:
         raise ValueError("page_size and max_pages must be positive")
     rows = []
@@ -89,7 +89,11 @@ def _walk_pages(client: ExchangeHTTPClient, endpoint: str, *, page_size: int,
         if page_rows:
             seen_page_signatures.add(signature)
         rows.extend(page_rows)
-        if not _has_next(response, page, page_size, len(page_rows)):
+        # The PowerMarket announcements endpoint is an archive of thousands
+        # of past auctions, newest first. The offers view intentionally takes
+        # only page 1 as a current/recent announcement snapshot; it must not
+        # walk the entire archive just to rebuild today's offers.
+        if first_page_only or not _has_next(response, page, page_size, len(page_rows)):
             return rows, page
     raise EnergyCollectorError(f"pagination exceeded safety cap {max_pages} for {endpoint}")
 
@@ -162,6 +166,7 @@ class EnergyMarketCollector:
             try:
                 rows, pages = _walk_pages(
                     self.client, endpoint, page_size=page_size, max_pages=self.offer_page_cap,
+                    first_page_only=True,
                 )
                 written = self.repository.replace_energy_offers(snapshot_key, market, rows)
                 self.repository.mark_checkpoint(
