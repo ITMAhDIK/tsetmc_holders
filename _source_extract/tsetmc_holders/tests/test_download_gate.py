@@ -8,7 +8,7 @@ instrument, and missing/invalid mapping refuses instead of falling back.
 Also covers the eligibility pre-filter (moved from test_parallel.py when
 parallel download was removed 2026-11-11): process_all drops ineligible
 refs before processing, unknown instruments are classified via metadata
-first, and --all stays sequential with no worker spawning.
+first, and --all uses the bounded worker orchestrator.
 """
 import json
 from decimal import Decimal
@@ -341,7 +341,7 @@ def test_eligible_refs_classifies_unknown_option_via_metadata(tmp_path):
     assert row is not None and row["kind"] == "call_option" and row["decision"] == "excluded"
 
 
-def test_main_all_sequential_prefilters_option(tmp_path, monkeypatch):
+def test_main_all_bounded_workers_prefilters_option(tmp_path, monkeypatch):
     """--all is sequential (parallel removed 2026-11-11) and still
     pre-filters: the option never gets a fetch, and no worker is spawned
     (no 'Parallel:' line in the parent log)."""
@@ -356,7 +356,7 @@ def test_main_all_sequential_prefilters_option(tmp_path, monkeypatch):
                         lambda client, cfg: [InstrumentRef(ins, sym, title, flow=3)])
     rc = main(["--all", "--db", str(cfg.db_path),
                "--log-dir", str(tmp_path / "log"),
-               "--equity-markets", str(_mapping_file(tmp_path))])
+               "--equity-markets", str(_mapping_file(tmp_path)), "--workers", "2"])
     assert rc == 0
     repo2 = Repository(connect_readonly(cfg.db_path))
     assert repo2.conn.execute("SELECT COUNT(*) FROM fetch_log").fetchone()[0] == 0
