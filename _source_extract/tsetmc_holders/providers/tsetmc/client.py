@@ -5,6 +5,7 @@ import datetime as dt
 import json
 import random
 import time
+import threading
 from dataclasses import dataclass
 from typing import Callable
 
@@ -41,6 +42,8 @@ class TsetmcClient:
         self.cfg, self.repo = cfg, repo
         self._sleep, self._mono, self._rng = sleep, monotonic, rng
         self._next_ok = 0.0
+        self._throttle_lock = threading.Lock()
+        self._counter_lock = threading.Lock()
         self.log = get_logger()
         kwargs: dict = dict(
             headers={"User-Agent": cfg.user_agent, "Accept": "application/json, text/plain, */*",
@@ -58,11 +61,13 @@ class TsetmcClient:
 
     # ------------------------------------------------------------------ helpers
     def _throttle(self) -> None:
-        wait = self._next_ok - self._mono()
-        if wait > 0:
-            self._sleep(wait)
-        gap = self.cfg.min_interval_s * (0.8 + 0.4 * self._rng())
-        self._next_ok = self._mono() + gap
+        # Reserve request slots atomically across the bounded symbol workers.
+        with self._throttle_lock:
+            wait = self._next_ok - self._mono()
+            if wait > 0:
+                self._sleep(wait)
+            gap = self.cfg.min_interval_s * (0.8 + 0.4 * self._rng())
+            self._next_ok = self._mono() + gap
 
     def _backoff(self, attempt: int, retry_after: float | None) -> None:
         delay = min(self.cfg.backoff_max_s, self.cfg.backoff_base_s * (2 ** attempt))
@@ -104,7 +109,8 @@ class TsetmcClient:
         last_status: int | None = None
         for attempt in range(self.cfg.max_retries + 1):
             self._throttle()
-            self.network_requests += 1
+            with self._counter_lock:
+                self.network_requests += 1
             retry_after = None
             effective_max = self.cfg.max_retries
             try:
