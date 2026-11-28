@@ -35,12 +35,7 @@ the Sidecar database.
 
 ## Current pipeline behavior and known limits
 
-The supervisor currently invokes `--download-equities --update`. The existing
-pipeline's incremental behavior is retained; this supervisor does not itself
-implement bounded HTTP concurrency or a central SQLite writer. Those changes
-must be made and tested in the actual source pipeline before claiming parallel
-collection is active.
-
+The supervisor runs four isolated jobs: periodic Market Watch discovery, incremental listed-share/ETF collection, and separately checkpointed IME and Energy Exchange collection. Exchange jobs collect the current Tehran calendar day; their collectors preserve independent main/submarket, physical/power and offer-snapshot streams. The current day remains provisional and is retried on the next exchange cycle. Historical backfills remain explicit CLI operations and are not silently started by the daemon.\n
 The source pipeline currently documents these constraints:
 - Daily-price endpoint returns a whole list and has no date-range parameter;
   the response is cached (12-hour TTL).
@@ -50,16 +45,11 @@ The source pipeline currently documents these constraints:
 - Discovery refreshes Market Watch; instrument metadata retains its normal
   cache.
 
-The current workflow accepts ordinary shares classified by the checked-in
-market mapping. Funds/ETFs, additional IFB boards, options, futures, commodity
-and energy instruments are not automatically enabled. They require source
-endpoint verification, classification and market-specific tests first.
-
+The TSETMC discovery pass classifies ordinary shares, verified ETFs, IFB boards, IME instruments and Energy Exchange instruments into separate market/category/decision counts. Only eligible ordinary shares and verified ETFs enter the shareholder-history pipeline. IME and Energy Exchange trade/offer data are collected by their dedicated providers and stored in additive `ime_market_records`, `energy_market_trades` and `energy_market_offers` tables; they are never mixed into shareholder holdings. Unknown or conflicting board evidence remains in review.\n
 "Always-on" means continuous polling of data exposed by TSETMC, not tick-by-tick
 streaming. The collector cannot make TSETMC publish shareholder data faster.
 
-## Configure and deploy
-
+## Exchange scheduling\n\n- `TSETMC_EXCHANGE_INTERVAL_SECONDS` defaults to `900` (15 minutes).\n- The container timezone is pinned to `Asia/Tehran`, so the daily collection window follows the Iranian trading calendar.\n- Each exchange stream has its own date checkpoint. A failure in either exchange does not advance the combined supervisor schedule; the next cycle retries it. Completed historical dates are skipped by the collectors.\n- IME main physical market and submarket are stored separately. Energy physical/power trades and current physical/power offer snapshots are also separate. Source numeric strings and unit labels are retained without implicit conversion.\n- The daily automatic cycle does not backfill all history. Use the explicit `--from-date` / `--to-date` CLI modes for a controlled historical backfill.\n\n## Configure and deploy\n
 1. Place this repository beside your deployment configuration.
 2. Copy the exact `MARKET_SOURCE_DB_PATH` value from the `tsetmc_site`
    production environment into `.env`. Do not guess the database filename.
