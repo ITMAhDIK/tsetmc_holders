@@ -1,0 +1,48 @@
+name: collector-validation
+
+on:
+  push:
+    branches: [feat/always-on-incremental-collector]
+  pull_request:
+    branches: [main]
+    paths:
+      - "_source_extract/tsetmc_holders/**"
+      - ".github/workflows/collector-validation.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  collector-and-site-integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Check out collector
+        uses: actions/checkout@v4
+      - name: Check out Tloomberg site for real Refresh Worker integration
+        uses: actions/checkout@v4
+        with:
+          repository: ITMAhDIK/tsetmc_site
+          ref: main
+          path: _site_checkout
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: |
+            _source_extract/tsetmc_holders/requirements.txt
+            _site_checkout/requirements-market-data.txt
+      - name: Install collector and site-worker dependencies
+        working-directory: _source_extract/tsetmc_holders
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt -r ../../_site_checkout/requirements-market-data.txt
+      - name: Run collector unit, integration and site Sidecar tests
+        working-directory: _source_extract/tsetmc_holders
+        env:
+          TLOOMBERG_SITE_REPO: ${{ github.workspace }}/_site_checkout
+        run: python -m pytest -q
+      - name: Run 1,000-symbol crash/restart stress test on disposable synthetic database
+        working-directory: _source_extract/tsetmc_holders
+        run: python tests/stress_test_1000.py --symbols 1000 --workers 8 --worker-queue 16 --crash-after 250

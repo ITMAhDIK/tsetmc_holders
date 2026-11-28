@@ -1,0 +1,215 @@
+from __future__ import annotations
+
+import json
+import sqlite3
+from datetime import date
+
+import httpx
+import pytest
+
+from collectors.commodity_market import CommodityMarketCollector
+from collectors.energy_market import EnergyMarketCollector, EnergyCollectorError
+from database.market_segments import MarketSegmentsRepository
+from database.sqlite import connect
+from providers.exchanges import ExchangeHTTPClient
+
+
+def _ime_row(key="IME-1"):
+    return {
+        "xTalarReportPK": key,
+        "Symbol": "COPPER",
+        "GoodsName": "Copper Cathode",
+        "ProducerName": "Producer A",
+        "ArzehKonandeh": "Supplier A",
+        "Talar": "Metal Hall",
+        "ContractType": "cash",
+        "Tasvieh": "cash",
+        "DeliveryDate": "1404/01/20",
+        "Unit": "ton",
+        "Currency": "Rial",
+        "Price": "120000",
+        "MinPrice": "119000",
+        "MaxPrice": "121000",
+        "ArzeBasePrice": "118000",
+        "arze": "10",
+        "taghaza": "15",
+        "Quantity": "10",
+        "TotalPrice": "1200000",
+        "Category": "industrial",
+    }
+
+
+@pytest.fixture
+def store(tmp_path):
+    conn = connect(tmp_path / "exchange.sqlite")
+    repo = MarketSegmentsRepository(conn)
+    try:
+        yield conn, repo
+    finally:
+        conn.close()
+
+
+def test_ime_main_and_submarket_are_stored_as_distinct_resumable_streams(store):
+    conn, repo = store
+    requests = []
+
+    def handler(request):
+        assert request.method == "POST"
+        assert request.headers["content-type"].startswith("application/json")
+        payload = json.loads(request.content.decode("utf-8"))
+        requests.append(payload)
+        rows = [_ime_row("MAIN-1")] if payload["fari"] is False else [_ime_row("SUB-1")]
+        return httpx.Response(200, json={"d": json.dumps(rows, ensure_ascii=False)})
+
+    with ExchangeHTTPClient(transport=httpx.MockTransport(handler), max_retries=0) as client:
+        collector = CommodityMarketCollector(repo, client)
+        first = collector.collect_day(date(2025, 3, 21), include_submarket=True)
+        second = collector.collect_day(date(2025, 3, 21), include_submarket=True)
+
+    assert first == {
+        "date": "2025-03-21", "main_rows": 1, "submarket_rows": 1, "skipped": 0
+    }
+    assert second["skipped"] == 2
+    assert len(requests) == 2
+    assert {x["fari"] for x in requests} == {False, True}
+    assert {x["GregorianFromDate"] for x in requests} == {"1404/01/01"}
+    assert {x["GregorianToDate"] for x in requests} == {"1404/01/01"}
+    assert all(x["Language"] == 8 for x in requests)
+
+    stored = conn.execute(
+        "SELECT segment,record_key,price,total_price_thousand_rial,raw_json "
+        "FROM ime_market_records ORDER BY segment"
+    ).fetchall()
+    assert [(r["segment"], r["record_key"]) for r in stored] == [
+        ("main", "MAIN-1"), ("submarket", "SUB-1")
+    ]
+    assert stored[0]["price"] == "120000"
+    assert stored[0]["total_price_thousand_rial"] == "1200000"
+    assert json.loads(stored[0]["raw_json"])["GoodsName"] == "Copper Cathode"
+
+
+def test_ime_empty_success_does_not_delete_previous_historical_rows(store):
+    conn, repo = store
+    state = {"empty": False}
+
+    def handler(request):
+        if state["empty"]:
+            rows = []
+        else:
+            rows = [_ime_row("KEEP-ME")]
+        return httpx.Response(200, json={"d": json.dumps(rows, ensure_ascii=False)})
+
+    with ExchangeHTTPClient(transport=httpx.MockTransport(handler), max_retries=0) as client:
+        collector = CommodityMarketCollector(repo, client)
+        collector.collect_day(date(2025, 3, 21), include_submarket=False)
+        state["empty"] = True
+        # Force is a recovery action; even then an empty source response is
+        # not proof that an earlier persisted trade row should be deleted.
+        collector.collect_day(date(2025, 3, 21), include_submarket=False, force=True)
+
+    assert conn.execute("SELECT record_key FROM ime_market_records").fetchall()[0][0] == "KEEP-ME"
+    checkpoint = repo.checkpoint("ime", "trades_main", "2025-03-21")
+    assert checkpoint["status"] == "completed"
+    assert "valid_empty_response" in checkpoint["detail"]
+
+
+def test_energy_trade_pagination_and_offer_snapshot_replacement(store):
+    conn, repo = store
+    calls = []
+
+    def response(request):
+        path = request.url.path
+        page = int(request.url.params.get("PageNumber", "1"))
+        calls.append((path, page, dict(request.url.params)))
+        if path.endswith("GetTradesStatistics"):
+            if "PhysicalMarket" in path:
+                rows = [
+                    {"auctionIdn": "P-1", "energySymbol": "COPPER", "totalValueRials": "1000"},
+                    {"auctionIdn": "P-2", "energySymbol": "STEEL", "totalValueRials": "2000"},
+                ] if page == 1 else [
+                    {"auctionIdn": "P-3", "energySymbol": "CEMENT", "totalValueRials": "3000"},
+                ]
+                has_next = page == 1
+            else:
+                rows, has_next = [
+                    {"auctionIdn": "W-1", "energySymbol": "POWER", "kiloWattHours": "500"}
+                ], False
+            return httpx.Response(200, json={
+                "isSuccess": True, "results": rows,
+                "pagedMetaData": [{"totalCount": 3 if "PhysicalMarket" in path else 1,
+                                   "hasNext": has_next}],
+            })
+        if path.endswith("GetPhysicalMarketOffersAuction"):
+            rows = [{"auctionIdn": "O-P", "instrumentDisplayName": "Copper cathode",
+                     "auctionVolume": "50", "basePrice": "120"}]
+        elif path.endswith("GetPowerMarketAuctionAnnouncements"):
+            rows = [{"auctionIdn": "O-W", "instrumentDisplayName": "Power",
+                     "auctionVolume": "100", "basePrice": "80"}]
+        else:
+            raise AssertionError(path)
+        return httpx.Response(200, json={
+            "isSuccess": True, "results": rows,
+            "pagedMetaData": [{"totalCount": len(rows), "hasNext": False}],
+        })
+
+    with ExchangeHTTPClient(transport=httpx.MockTransport(response), max_retries=0) as client:
+        collector = EnergyMarketCollector(repo, client, page_size=2, max_pages=10)
+        result = collector.collect_trade_day(date(2025, 3, 21))
+        offers = collector.collect_offers(date(2025, 3, 21))
+
+    assert result["physical_rows"] == 3
+    assert result["power_rows"] == 1
+    assert result["pages"] == 3
+    assert offers == {
+        "snapshot_date": "2025-03-21", "physical_offers": 1, "power_offers": 1, "skipped": 0
+    }
+    assert conn.execute("SELECT COUNT(*) FROM energy_market_trades WHERE market='physical'").fetchone()[0] == 3
+    assert conn.execute("SELECT COUNT(*) FROM energy_market_trades WHERE market='power'").fetchone()[0] == 1
+    assert conn.execute("SELECT COUNT(*) FROM energy_market_offers").fetchone()[0] == 2
+    physical_call = next(x for x in calls if x[0].endswith("PhysicalMarket/GetTradesStatistics"))
+    assert physical_call[2]["FromDate"] == "1404/01/01"
+    assert physical_call[2]["ToDate"] == "1404/01/01"
+    assert physical_call[2]["PageSize"] == "2"
+    assert conn.execute(
+        "SELECT total_value_rials FROM energy_market_trades WHERE record_key='P-1'"
+    ).fetchone()[0] == "1000"
+
+
+def test_energy_failed_later_page_never_marks_checkpoint_completed_or_writes_partial_rows(store):
+    conn, repo = store
+
+    def response(request):
+        page = int(request.url.params["PageNumber"])
+        if page == 1:
+            return httpx.Response(200, json={
+                "isSuccess": True, "results": [{"auctionIdn": "P-1"}],
+                "pagedMetaData": [{"hasNext": True, "totalCount": 2}],
+            })
+        return httpx.Response(200, json={
+            "isFailed": True, "isSuccess": False, "errors": ["provider unavailable"],
+            "results": [],
+        })
+
+    with ExchangeHTTPClient(transport=httpx.MockTransport(response), max_retries=0) as client:
+        collector = EnergyMarketCollector(repo, client, page_size=1, max_pages=10)
+        with pytest.raises(EnergyCollectorError):
+            collector.collect_trade_day(date(2025, 3, 21))
+
+    checkpoint = repo.checkpoint("energy", "trades_physical", "2025-03-21")
+    assert checkpoint["status"] == "failed"
+    assert conn.execute("SELECT COUNT(*) FROM energy_market_trades").fetchone()[0] == 0
+
+
+def test_repeated_energy_page_is_rejected_to_prevent_infinite_pagination(store):
+    _, repo = store
+
+    def response(request):
+        return httpx.Response(200, json={
+            "isSuccess": True, "results": [{"auctionIdn": "DUPLICATE-PAGE"}],
+            "pagedMetaData": [{"hasNext": True}],
+        })
+
+    with ExchangeHTTPClient(transport=httpx.MockTransport(response), max_retries=0) as client:
+        collector = EnergyMarketCollector(repo, client, page_size=1, max_pages=5)
+        with pytest.raises(EnergyCollectorError):
+            collector.collect_trade_day(date(2025, 3, 21))
