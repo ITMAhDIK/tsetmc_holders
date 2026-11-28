@@ -4,7 +4,11 @@ ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     PIP_NO_CACHE_DIR=1 \
     TSETMC_APP_DIR=/app \
-    TSETMC_DATA_DIR=/data
+    TSETMC_DATA_DIR=/data \
+    TZ=Asia/Tehran
+
+RUN apt-get update && apt-get install -y --no-install-recommends tzdata \
+    && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
 
