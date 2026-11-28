@@ -55,6 +55,7 @@ class TsetmcClient:
             kwargs["proxy"] = cfg.proxy
         self._http = httpx.Client(**kwargs)   # one pooled session for the whole run
         self.network_requests = 0
+        self._thread_requests = threading.local()
 
     def close(self) -> None:
         self._http.close()
@@ -91,6 +92,10 @@ class TsetmcClient:
                dt.datetime.strptime(fetched_at, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=dt.timezone.utc)).total_seconds()
         return age <= self.cfg.cache_ttl_s
 
+    def thread_network_requests(self) -> int:
+        """Network request count for the calling worker thread only."""
+        return getattr(self._thread_requests, "count", 0)
+
     # --------------------------------------------------------------------- main
     def get(self, url: str, *, endpoint: str, expect: str = "json", cache: str = "ttl",
             symbol: str | None = None, ins_code: str | None = None,
@@ -111,6 +116,7 @@ class TsetmcClient:
             self._throttle()
             with self._counter_lock:
                 self.network_requests += 1
+            self._thread_requests.count = getattr(self._thread_requests, "count", 0) + 1
             retry_after = None
             effective_max = self.cfg.max_retries
             try:
