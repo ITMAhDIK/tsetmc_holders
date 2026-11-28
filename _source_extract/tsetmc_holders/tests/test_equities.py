@@ -108,10 +108,10 @@ def test_tse_and_ifb_mapping_eligible():
     assert (c.decision, c.market, c.kind) == ("eligible", "IFB_BASE", "ordinary_equity")
 
 
-def test_etf_signal_beats_tse_mapping():
+def test_verified_etf_signal_beats_tse_mapping_and_enters_collector_universe():
     c = classify(_ev(FUND, "FUND1", flow_title="BOARD_TSE", etf_issued_units=5000,
                      nav=Decimal("123.4")), MAPPING)
-    assert (c.decision, c.category) == ("excluded", "investment_fund")
+    assert (c.decision, c.category) == ("eligible", "exchange_traded_fund")
 
 
 def test_nav_zero_is_not_a_fund_signal():
@@ -212,19 +212,24 @@ def test_fund_title_and_board_title_signals():
     c = classify(_ev("7", "F1", name="صندوق س.بازده مانا-د",
                      flow_title="BOARD_IFB", mw_flow=2), MAPPING)
     assert c.category == "investment_fund"
-    # Fund board title with an ordinary-looking title.
+    # Explicit ETF board title with an ordinary-looking title.
     c = classify(_ev("7", "F2", name="Something Neutral",
                      flow_title="BOARD_TSE", mw_flow=1,
                      cgr_val_cot_title="بازار صندوق های قابل معامله"), MAPPING)
+    assert (c.decision, c.category) == ("eligible", "exchange_traded_fund")
+    # Commodity funds remain excluded from the listed-equity collector.
+    c = classify(_ev("7", "F3", name="Something Neutral",
+                     flow_title="BOARD_OTHER", mw_flow=3,
+                     cgr_val_cot_title="صندوق های کالایی"), MAPPING)
     assert c.category == "investment_fund"
     # Bare "ص." abbreviation with no corroboration -> review (كيميا case).
     c = classify(_ev("8", "كيميا", name="ص. معدني كيمياي زنجان گستران",
                      flow_title="BOARD_TSE", mw_flow=1, cgr_val_cot="N1"), MAPPING)
     assert (c.decision, c.category) == ("review", "unclassified")
-    # Same abbreviation WITH units -> fund.
+    # Same abbreviation WITH positive ETF units -> listed ETF.
     c = classify(_ev("8", "ساحل", name="ص.ساحل سرمايه امن خليج فارس-د",
                      flow_title="BOARD_IFB", mw_flow=2, etf_issued_units=3005526901), MAPPING)
-    assert c.category == "investment_fund"
+    assert (c.decision, c.category) == ("eligible", "exchange_traded_fund")
 
 
 def test_rights_title_and_suffix_only_review():
@@ -294,17 +299,18 @@ def test_discovery_counts_store_and_company_rules(env):
     assert report["market_watch_rows"] == 8
     assert report["duplicates_removed"] == 1
     assert report["candidates"] == 7
-    # TSE1 + NOINFO1 (market-watch flow fallback) + DUP pair.
-    assert (report["eligible_tse"], report["eligible_ifb"]) == (4, 1)
-    assert report["excluded_by_category"] == {"investment_fund": 1}
+    # TSE1 + verified ETF + NOINFO1 (market-watch flow fallback) + DUP pair.
+    assert (report["eligible_tse"], report["eligible_ifb"]) == (5, 1)
+    assert report["excluded_by_category"] == {}
     assert report["review"] == 1  # UNM1 only: unmapped label blocks the flow fallback
     assert report["ambiguous_symbols"] == 1
     assert report["flow_title_values"] == {"BOARD_TSE": 4, "BOARD_IFB": 1, "BOARD_UNMAPPED": 1}
     assert report["info_status"]["not_found"] == 1
     assert repo.get_company(TSE)["symbol"] == "OLD"
     assert repo.get_company(IFB)["symbol"] == "IFB1"
-    assert len(repo.get_universe("eligible")) == 5
-    assert repo.get_universe_row(FUND)["decision"] == "excluded"
+    assert len(repo.get_universe("eligible")) == 6
+    assert repo.get_universe_row(FUND)["decision"] == "eligible"
+    assert repo.get_universe_row(FUND)["kind"] == "exchange_traded_fund"
     assert repo.get_universe_row(NOINFO)["decision"] == "eligible"
     assert repo.get_universe_row(NOINFO)["market"] == "TSE"
     assert repo.get_universe_row(UNM)["decision"] == "review"
@@ -313,13 +319,12 @@ def test_discovery_counts_store_and_company_rules(env):
 def test_discovery_with_empty_mapping_yields_zero_eligible(env):
     cfg, repo, client = env
     report = eq.discover_equities(client, repo, cfg, {})
-    # Every carried label is unmapped, so every labelled row is review;
-    # the fund row is excluded by its unit signal regardless of mapping.
-    # Only NOINFO1, which carries no label at all, is eligible, via its
-    # market-watch flow.
+    # Every carried label is unmapped, so the ETF's market is not verified
+    # and it stays in review rather than entering the collector.
+    # Only NOINFO1, which carries no label at all, is eligible via flow.
     assert (report["eligible_tse"], report["eligible_ifb"]) == (1, 0)
-    assert report["excluded_by_category"] == {"investment_fund": 1}
-    assert report["review"] == 5
+    assert report["excluded_by_category"] == {}
+    assert report["review"] == 6
 
 
 # ---------------------------------------------------------------- export paths
