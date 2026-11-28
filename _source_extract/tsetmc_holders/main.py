@@ -275,7 +275,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if not (args.symbol or args.all or equities_mode or args.export_only
             or args.recover_history or market_segment_mode):
-        print("error: select a TSETMC mode or --download-commodity-market / --download-energy-market",
+        print("error: one of --symbol, --all, --discover-equities, --download-equities, --resume-equities, --export-pending, --download-commodity-market or --download-energy-market is required",
               file=sys.stderr)
         return 2
 
