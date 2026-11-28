@@ -15,7 +15,7 @@ def test_worker_and_writer_limits_are_validated(tmp_path):
     assert main(["--all", "--workers", "0", *base]) == 2
     assert main(["--all", "--workers", "33", *base]) == 2
     assert main(["--all", "--writer-queue", "0", *base]) == 2
-    assert main(["--all", "--writer-batch-size", "0", *base])
+    assert main(["--all", "--writer-batch-size", "0", *base]) == 2
 
 
 def test_workers_above_one_are_accepted_by_parser():
