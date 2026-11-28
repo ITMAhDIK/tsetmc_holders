@@ -42,7 +42,8 @@ from utils.logging_setup import get_logger
 from utils.numbers import loads_decimal
 from utils.text import normalize_fa, to_ascii_digits
 
-ELIGIBLE_MARKETS = ("TSE", "IFB", "IFB_BASE")
+ELIGIBLE_EQUITY_MARKETS = ("TSE", "IFB", "IFB_BASE")
+ELIGIBLE_ETF_MARKETS = ("TSE", "IFB", "IFB_BASE", "FUNDS")
 
 
 class MappingRefusal(ValueError):
@@ -77,9 +78,14 @@ def require_mapping(mapping_path) -> dict:
 
 
 def is_eligible_decision(market: str | None, kind: str | None, decision: str | None) -> bool:
-    """Only verified ordinary shares and listed ETFs on TSE/IFB/Base pass."""
-    return (decision == "eligible" and kind in ("ordinary_equity", "exchange_traded_fund")
-            and market in ELIGIBLE_MARKETS)
+    """Use separate verified market rules for ordinary shares and ETFs."""
+    if decision != "eligible":
+        return False
+    if kind == "ordinary_equity":
+        return market in ELIGIBLE_EQUITY_MARKETS
+    if kind == "exchange_traded_fund":
+        return market in ELIGIBLE_ETF_MARKETS
+    return False
 
 
 @dataclass
