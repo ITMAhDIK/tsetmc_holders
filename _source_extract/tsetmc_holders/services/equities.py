@@ -1,4 +1,4 @@
-"""TSE / IFB equities workflow: discovery, universe-gated download with
+"""TSE / IFB listed-equity and verified-ETF workflow: discovery, universe-gated download with
 immediate per-stock export, and export-only retry.
 
 This module orchestrates; it does not change collection semantics.
