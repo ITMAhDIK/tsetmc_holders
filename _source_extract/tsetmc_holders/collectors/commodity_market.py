@@ -82,7 +82,9 @@ class CommodityMarketCollector:
                     force: bool = False) -> dict:
         day_key = day.isoformat()
         jalali = to_jalali_str(day)
-        summary = {"date": day_key, "main_rows": 0, "submarket_rows": 0, "skipped": 0}
+        summary = {"date": day_key, "main_rows": 0, "submarket_rows": 0,
+                   "skipped": 0, "pending": 0}
+        is_current_day = day_key == date.today().isoformat()
         streams = (("main", False), ("submarket", True)) if include_submarket else (("main", False),)
         for segment, fari in streams:
             dataset = f"trades_{segment}"
@@ -104,14 +106,26 @@ class CommodityMarketCollector:
             try:
                 rows = self.client.post_ime("GetAmareMoamelatList", body)
                 normalized = [normalize_ime_row(row) for row in rows]
-                written = self.repository.upsert_ime_records(day_key, segment, normalized)
-                detail = None
-                # Empty API results can mean a closed session. Never delete
-                # a previously successful historical observation on an empty response.
-                if not rows:
-                    detail = "valid_empty_response; existing rows retained"
+                # A non-empty response is the provider's current complete
+                # snapshot for this day/segment: replace atomically so removed
+                # source records do not remain stale. An empty response never
+                # deletes existing records.
+                written = self.repository.upsert_ime_records(
+                    day_key, segment, normalized, replace=bool(normalized)
+                )
+                if is_current_day:
+                    # The exchange can publish intraday/partial data or an
+                    # empty response before the session is final. Keep the
+                    # checkpoint pending so the next daemon cycle re-fetches
+                    # this date; only a historical date is final.
+                    status = "running"
+                    detail = "current_day_provisional; will be refreshed on the next cycle"
+                    summary["pending"] += 1
+                else:
+                    status = "completed"
+                    detail = ("valid_empty_response; existing rows retained" if not rows else None)
                 self.repository.mark_checkpoint(
-                    "ime", dataset, day_key, "completed",
+                    "ime", dataset, day_key, status,
                     row_count=len(rows), page_count=1, detail=detail,
                 )
                 summary[f"{segment}_rows"] = written
@@ -128,7 +142,8 @@ class CommodityMarketCollector:
                       include_submarket: bool = True, force: bool = False) -> dict:
         result = {
             "exchange": "ime", "from_date": start_date.isoformat(), "to_date": end_date.isoformat(),
-            "days": 0, "skipped_days": 0, "main_rows": 0, "submarket_rows": 0, "failed": [],
+            "days": 0, "skipped_days": 0, "pending_streams": 0,
+            "main_rows": 0, "submarket_rows": 0, "failed": [],
         }
         for day in _days(start_date, end_date):
             try:
@@ -138,6 +153,7 @@ class CommodityMarketCollector:
                 continue
             result["days"] += 1
             result["skipped_days"] += row["skipped"] // (2 if include_submarket else 1)
+            result["pending_streams"] += row["pending"]
             result["main_rows"] += row["main_rows"]
             result["submarket_rows"] += row["submarket_rows"]
         return result

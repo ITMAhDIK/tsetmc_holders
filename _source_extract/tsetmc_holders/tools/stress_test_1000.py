@@ -15,6 +15,12 @@ import sqlite3
 import tempfile
 import time
 from pathlib import Path
+import sys
+
+# Allow direct execution as: python tools/stress_test_1000.py
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
 from types import SimpleNamespace
 
 from collectors.pipeline import Pipeline, SymbolResult
