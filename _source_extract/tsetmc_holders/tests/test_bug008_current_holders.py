@@ -22,7 +22,7 @@ assumed:
 * ``services/xref.py:build_xref`` already refuses an ambiguous match:
   when a record matches more than one stable candidate on
   (date, shares, normalised name), it counts ``ambiguous`` and makes no
-  proposal, so the record stays ``unlinked_record_id`` instead of being
+  proposal, so the record stays ``ambiguous_not_linked`` instead of being
   arbitrarily linked to whichever stable id was kept first.  The old
   dedup was therefore not needed to keep xref safe; it only hid the
   ambiguity by silently discarding one of the candidates.
@@ -160,7 +160,7 @@ def test_ambiguous_record_is_not_arbitrarily_linked():
     rows, _ = build_xref(obs, names)
     by_source = {(r["source_scheme"], r["source_id"]): r for r in rows}
     record = by_source[(SCHEME_ONDATE, 24000099)]
-    assert record["status"] == "unlinked_record_id"
+    assert record["status"] == "ambiguous_not_linked"
     assert (record["canonical_scheme"], record["canonical_id"]) == (SCHEME_ONDATE, 24000099)
     assert not any(r["status"] == "inferred_exact_match" and r["canonical_id"] in (555003, 555004) for r in rows)
     # Both stable holders remain as themselves, neither merged into the other.
