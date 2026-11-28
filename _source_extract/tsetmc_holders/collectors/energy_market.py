@@ -145,7 +145,7 @@ class EnergyMarketCollector:
                     day_key, market, normalized, replace=bool(normalized)
                 )
                 if is_current_day:
-                    status = "pending"
+                    status = "running"
                     detail = "current_day_provisional; will be refreshed on the next cycle"
                     summary["pending"] += 1
                 else:
