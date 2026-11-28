@@ -1,6 +1,7 @@
 """Thread-safe DB-API facade routing Repository SQL through one writer."""
 from __future__ import annotations
 
+import threading
 from typing import Any, Iterable
 
 
@@ -41,13 +42,14 @@ class BufferedCursor:
 class WriterConnection:
     """Connection-shaped adapter backed by CentralSQLiteWriter.
 
-    Each SQL statement is a queued operation. The writer serializes all access,
-    groups concurrent producer operations into bounded transactions, and
-    isolates each statement with a SAVEPOINT. Repository writes are idempotent
-    and symbol checkpoints make interrupted stages replayable.
+    Standalone operations from concurrent workers are batched by the writer.
+    Existing Repository with-connection scopes become explicit transactions
+    protected by a re-entrant lock, preserving their atomicity.
     """
     def __init__(self, writer):
         self.writer = writer
+        self._transaction_lock = threading.RLock()
+        self._transaction_state = threading.local()
 
     def execute(self, sql: str, parameters: Iterable[Any] = ()) -> BufferedCursor:
         def operation(conn):
@@ -55,7 +57,8 @@ class WriterConnection:
             rows = cur.fetchall() if cur.description is not None else ()
             return BufferedCursor(rows=rows, description=cur.description,
                                   rowcount=cur.rowcount, lastrowid=cur.lastrowid)
-        return self.writer.execute(operation)
+        with self._transaction_lock:
+            return self.writer.execute(operation)
 
     def executemany(self, sql: str, seq_of_parameters) -> BufferedCursor:
         params = [tuple(row) for row in seq_of_parameters]
@@ -63,21 +66,45 @@ class WriterConnection:
             cur = conn.executemany(sql, params)
             return BufferedCursor(description=cur.description, rowcount=cur.rowcount,
                                   lastrowid=cur.lastrowid)
-        return self.writer.execute(operation)
+        with self._transaction_lock:
+            return self.writer.execute(operation)
 
     def __enter__(self):
+        self._transaction_lock.acquire()
+        depth = getattr(self._transaction_state, "depth", 0)
+        if depth == 0:
+            try:
+                self.writer.begin()
+            except BaseException:
+                self._transaction_lock.release()
+                raise
+            self._transaction_state.rollback_only = False
+        self._transaction_state.depth = depth + 1
         return self
 
     def __exit__(self, exc_type, exc, tb):
+        depth = getattr(self._transaction_state, "depth", 1) - 1
+        self._transaction_state.depth = depth
+        if exc_type is not None:
+            self._transaction_state.rollback_only = True
+        try:
+            if depth == 0:
+                if self._transaction_state.rollback_only:
+                    self.writer.rollback()
+                else:
+                    self.writer.commit()
+                self._transaction_state.rollback_only = False
+        finally:
+            self._transaction_lock.release()
         return False
 
     def commit(self):
-        # The writer commits each batch before resolving submitted futures.
-        return None
+        with self._transaction_lock:
+            self.writer.commit()
 
     def rollback(self):
-        # Failed statements roll back to their own SAVEPOINT.
-        return None
+        with self._transaction_lock:
+            self.writer.rollback()
 
     def close(self):
         self.writer.close()
