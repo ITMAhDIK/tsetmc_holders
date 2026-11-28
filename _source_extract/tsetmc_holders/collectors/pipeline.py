@@ -301,7 +301,8 @@ class Pipeline:
             params = cfg.params_hash()
             stats: dict = {"started_at": utcnow(),
                          "incremental_update": bool(getattr(cfg, "incremental_update", False))}
-            requests0 = self.client.network_requests
+            requests0 = (self.client.thread_network_requests() if hasattr(self.client, "thread_network_requests")
+                         else self.client.network_requests)
 
             repo.set_progress(ins, sym, "prices", "running", params)
             prices = collect_prices(self.client, repo, cfg, company, issue)
@@ -427,7 +428,10 @@ class Pipeline:
                          earliest_holding_date=min((r["date"] for r in rows), default=None),
                          latest_holding_date=max((r["date"] for r in rows), default=None),
                          issues=len(repo.get_issues(ins)), gaps=len(repo.get_gaps(ins)),
-                         network_requests=self.client.network_requests - requests0, finished_at=utcnow())
+                         network_requests=((self.client.thread_network_requests() - requests0)
+                                           if hasattr(self.client, "thread_network_requests")
+                                           else self.client.network_requests - requests0),
+                         finished_at=utcnow())
             repo.set_progress(ins, sym, "done", "completed", params, json.dumps(stats))
             log.info("Shareholders found: %d", res.holders)
             log.info("Historical records: %d", res.holdings_rows)
