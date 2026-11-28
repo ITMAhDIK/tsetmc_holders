@@ -15,6 +15,7 @@ WriteOperation = Callable[[sqlite3.Connection], Any]
 class _Request:
     operation: WriteOperation
     future: Future
+    control: bool = False
 
 
 _STOP = object()
@@ -69,6 +70,23 @@ class CentralSQLiteWriter:
     def execute(self, operation: WriteOperation, *, timeout: float | None = None) -> Any:
         return self.submit(operation, timeout=timeout).result()
 
+    def _control(self, operation: WriteOperation) -> Any:
+        with self._state_lock:
+            if self._closed:
+                raise RuntimeError("writer is closed")
+            future: Future = Future()
+            self._queue.put(_Request(operation, future, control=True))
+        return future.result()
+
+    def begin(self) -> None:
+        self._control(lambda conn: conn.execute("BEGIN IMMEDIATE"))
+
+    def commit(self) -> None:
+        self._control(lambda conn: conn.commit())
+
+    def rollback(self) -> None:
+        self._control(lambda conn: conn.rollback())
+
     def close(self, *, wait: bool = True) -> None:
         with self._state_lock:
             if not self._closed:
@@ -93,11 +111,64 @@ class CentralSQLiteWriter:
             return
         self._startup.set()
         stop_after_batch = False
+        deferred = None
+
+        def run_batch(batch):
+            outcomes = []
+            def execute_requests():
+                for index, request in enumerate(batch):
+                    savepoint = f"write_job_{index}"
+                    conn.execute(f"SAVEPOINT {savepoint}")
+                    try:
+                        value = request.operation(conn)
+                    except BaseException as exc:
+                        conn.execute(f"ROLLBACK TO SAVEPOINT {savepoint}")
+                        conn.execute(f"RELEASE SAVEPOINT {savepoint}")
+                        outcomes.append((request, None, exc))
+                    else:
+                        conn.execute(f"RELEASE SAVEPOINT {savepoint}")
+                        outcomes.append((request, value, None))
+            try:
+                # Explicit Repository transactions span multiple queue requests.
+                if conn.in_transaction:
+                    execute_requests()
+                else:
+                    with conn:
+                        execute_requests()
+            except BaseException as exc:
+                for request in batch:
+                    if not request.future.done():
+                        request.future.set_exception(exc)
+            else:
+                for request, value, error in outcomes:
+                    if error is not None:
+                        request.future.set_exception(error)
+                    else:
+                        request.future.set_result(value)
+
+        def run_control(request):
+            try:
+                value = request.operation(conn)
+            except BaseException as exc:
+                try:
+                    conn.rollback()
+                except Exception:
+                    pass
+                request.future.set_exception(exc)
+            else:
+                request.future.set_result(value)
+
         try:
             while True:
-                first = self._queue.get()
+                if deferred is not None:
+                    first, deferred = deferred, None
+                else:
+                    first = self._queue.get()
                 if first is _STOP:
                     break
+                if first.control:
+                    run_control(first)
+                    continue
                 batch = [first]
                 while len(batch) < self._batch_size:
                     try:
@@ -107,39 +178,19 @@ class CentralSQLiteWriter:
                     if item is _STOP:
                         stop_after_batch = True
                         break
+                    if item.control:
+                        deferred = item
+                        break
                     batch.append(item)
-
-                outcomes: list[tuple[_Request, Any, BaseException | None]] = []
-                try:
-                    with conn:
-                        for index, request in enumerate(batch):
-                            savepoint = f"write_job_{index}"
-                            conn.execute(f"SAVEPOINT {savepoint}")
-                            try:
-                                value = request.operation(conn)
-                            except BaseException as exc:
-                                conn.execute(f"ROLLBACK TO SAVEPOINT {savepoint}")
-                                conn.execute(f"RELEASE SAVEPOINT {savepoint}")
-                                outcomes.append((request, None, exc))
-                            else:
-                                conn.execute(f"RELEASE SAVEPOINT {savepoint}")
-                                outcomes.append((request, value, None))
-                except BaseException as batch_error:
-                    for request in batch:
-                        if not request.future.done():
-                            request.future.set_exception(batch_error)
-                else:
-                    for request, value, error in outcomes:
-                        if error is not None:
-                            request.future.set_exception(error)
-                        else:
-                            request.future.set_result(value)
+                run_batch(batch)
                 if stop_after_batch:
                     break
         finally:
             try:
-                conn.close()
+                if conn.in_transaction:
+                    conn.rollback()
             finally:
+                conn.close()
                 while True:
                     try:
                         pending = self._queue.get_nowait()
