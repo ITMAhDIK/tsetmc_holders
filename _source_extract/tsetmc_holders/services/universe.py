@@ -83,13 +83,13 @@ from typing import Mapping
 
 from utils.text import normalize_fa
 
-MARKETS = ("TSE", "IFB", "IFB_BASE", "OTHER", "UNKNOWN")
+MARKETS = ("TSE", "IFB", "IFB_BASE", "OTHER", "COMMODITY", "ENERGY", "UNKNOWN")
 CATEGORIES = ("ordinary_equity", "call_option", "put_option", "investment_fund", "debt_security",
               "subscription_right", "future_contract", "other_derivative", "commodity_instrument",
-              "other_non_equity", "unclassified")
+              "energy_instrument", "other_non_equity", "unclassified")
 DECISIONS = ("eligible", "excluded", "review")
 
-_FLOW_MARKETS = {"1": "TSE", "2": "IFB", "4": "IFB_BASE", "3": "OTHER", "6": "OTHER", "7": "OTHER"}
+_FLOW_MARKETS = {"1": "TSE", "2": "IFB", "4": "IFB_BASE", "3": "OTHER", "6": "COMMODITY", "7": "ENERGY"}
 _FUND_BOARD_TITLES = {"بازار صندوق های قابل معامله", "صندوق های کالایی"}
 _DEBT_BOARD_TITLE = "بازار اوراق بدهی"
 _COMMODITY_BOARD_TITLE = "بورس کالا"
@@ -268,12 +268,21 @@ def classify(ev: Evidence, flow_title_markets: Mapping[str, str]) -> Classificat
         return Classification(ins, market, "future_contract", "excluded", "future_contract",
                               f"futures title {t!r} (آتی contract, not a share)")
 
-    # 9. Commodity instruments.
+    # 9. Exchange-specific non-equity universes. Flow 6/7 is verified
+    # market-watch evidence for the commodity and energy exchanges.
+    if market == "ENERGY" or cgrt == "بورس انرژی":
+        return Classification(ins, "ENERGY", "energy_instrument", "excluded", "energy_instrument",
+                              "energy-exchange instrument; requires its own product-specific collector")
+    if market == "COMMODITY":
+        return Classification(ins, "COMMODITY", "commodity_instrument", "excluded", "commodity_instrument",
+                              "commodity-exchange instrument; requires its own product-specific collector")
+
+    # 10. Commodity instruments.
     if _is_commodity_title(t) or cgrt == _COMMODITY_BOARD_TITLE:
         why = f"commodity title {t!r}" if _is_commodity_title(t) else "commodity board title بورس کالا"
         return Classification(ins, market, "commodity_instrument", "excluded", "commodity_instrument", why)
 
-    # 10. Other non-equity: housing-loan privileges, other certificates.
+    # 11. Other non-equity: housing-loan privileges, other certificates.
     if t.startswith("امتیاز"):
         return Classification(ins, market, "other_non_equity", "excluded", "other_non_equity",
                               f"housing-loan-privilege title {t!r} (امتیاز تسهیلات, not a share)")
@@ -281,19 +290,19 @@ def classify(ev: Evidence, flow_title_markets: Mapping[str, str]) -> Classificat
         return Classification(ins, market, "other_non_equity", "excluded", "other_non_equity",
                               f"certificate title {t!r} (گواهی, not a share)")
 
-    # 11. Board-title safety nets for titles that gave no type.
+    # 12. Board-title safety nets for titles that gave no type.
     if cgrt in _FUND_BOARD_TITLES:
         return Classification(ins, market, "investment_fund", "excluded", "investment_fund",
                               f"fund board title {ev.cgr_val_cot_title!r} with a non-fund title")
 
-    # 12. Option-like symbol without a confirming title -> review.
+    # 13. Option-like symbol without a confirming title -> review.
     if _is_option_like_symbol(s, ev.mw_flow):
         return Classification(ins, market, "unclassified", "review", "unclassified",
                               f"option-like symbol {s} on the derivatives board (flow 3) but "
                               f"title {t!r} does not confirm an option; prefix and flow alone "
                               "never classify an option")
 
-    # 13. Market stage.
+    # 14. Market stage.
     if unmapped:
         return Classification(ins, "UNKNOWN", "unclassified", "review", "unclassified",
                               f"board label {ev.flow_title!r} has no operator-verified mapping")
@@ -403,8 +412,8 @@ def load_market_mapping(path: str | Path | None) -> dict[str, str]:
         raise ValueError(f"equity market mapping {p} must contain an object 'flow_title_markets'")
     mapping = {}
     for label, market in raw.items():
-        if market not in ("TSE", "IFB", "IFB_BASE", "OTHER"):
+        if market not in ("TSE", "IFB", "IFB_BASE", "OTHER", "COMMODITY", "ENERGY"):
             raise ValueError(f"equity market mapping {p}: label {label!r} maps to {market!r}, "
-                             f"expected TSE, IFB, IFB_BASE or OTHER")
+                             f"expected TSE, IFB, IFB_BASE, OTHER, COMMODITY or ENERGY")
         mapping[str(label)] = market
     return mapping
