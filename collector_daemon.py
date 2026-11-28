@@ -17,7 +17,7 @@ import sys
 import threading
 import time
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Callable, Sequence
 
@@ -33,6 +33,7 @@ LOG_DIR = Path(os.getenv("TSETMC_LOG_DIR", str(DATA_DIR / "logs")))
 MARKET_MAPPING = Path(os.getenv("TSETMC_EQUITY_MARKETS", str(APP_DIR / "equity_markets.json")))
 CYCLE_SECONDS = float(os.getenv("TSETMC_CYCLE_INTERVAL_SECONDS", "300"))
 DISCOVERY_SECONDS = float(os.getenv("TSETMC_DISCOVERY_INTERVAL_SECONDS", "3600"))
+EXCHANGE_INTERVAL_SECONDS = float(os.getenv("TSETMC_EXCHANGE_INTERVAL_SECONDS", "900"))
 MIN_INTERVAL = float(os.getenv("TSETMC_MIN_INTERVAL_SECONDS", "0.3"))
 PROXY = os.getenv("TSETMC_PROXY", "").strip() or None
 EXTRA_ARGS = shlex.split(os.getenv("TSETMC_EXTRA_ARGS", ""))
@@ -66,6 +67,33 @@ def build_discovery_command() -> list[str]:
 def build_update_command() -> list[str]:
     return [sys.executable, "main.py", "--download-equities", "--update",
             *common_args(), *EXTRA_ARGS]
+
+
+def market_day() -> str:
+    """Return the host/container local exchange date (configure TZ=Asia/Tehran)."""
+    return date.today().isoformat()
+
+
+def exchange_args(day: str) -> list[str]:
+    args = ["--db", str(DB_PATH), "--log-dir", str(LOG_DIR),
+            "--from-date", day, "--to-date", day]
+    if PROXY:
+        args += ["--proxy", PROXY]
+    return args
+
+
+def build_commodity_update_command(day: str | None = None) -> list[str]:
+    """Collect today's IME main and submarket streams independently."""
+    day = day or market_day()
+    return [sys.executable, "main.py", "--download-commodity-market",
+            *exchange_args(day), *EXTRA_ARGS]
+
+
+def build_energy_update_command(day: str | None = None) -> list[str]:
+    """Collect today's Energy physical/power trades and current offer snapshots."""
+    day = day or market_day()
+    return [sys.executable, "main.py", "--download-energy-market",
+            *exchange_args(day), *EXTRA_ARGS]
 
 
 def _log(message: str) -> None:
@@ -175,12 +203,36 @@ def run_cycle(*, state: dict, now: float | None = None,
 
     update_rc = command_runner(build_update_command())
     state["last_update_exit_code"] = update_rc
+    if update_rc == 0:
+        _log("incremental equity/ETF update cycle completed")
+    else:
+        _log(f"WARNING: equity/ETF update failed (exit={update_rc}); it will be retried next cycle")
+
+    # IME and Energy Exchange are separate data domains and use their own
+    # date-level checkpoints. Keep them out of the shareholder-history pipeline.
+    # A successful historical day is skipped by the collectors; today's
+    # provisional stream is deliberately re-fetched on the next exchange cycle.
+    last_exchange = float(state.get("last_exchange_epoch", 0) or 0)
+    if not STOP.is_set() and now - last_exchange >= EXCHANGE_INTERVAL_SECONDS:
+        day = market_day()
+        _log(f"IME and Energy Exchange collection is due for {day}")
+        ime_rc = command_runner(build_commodity_update_command(day))
+        energy_rc = command_runner(build_energy_update_command(day)) if not STOP.is_set() else 130
+        state["last_ime_exit_code"] = ime_rc
+        state["last_energy_exit_code"] = energy_rc
+        if ime_rc == 0 and energy_rc == 0:
+            state["last_exchange_epoch"] = now
+            state["last_exchange_at"] = datetime.fromtimestamp(
+                now, timezone.utc).isoformat(timespec="seconds")
+            _log("IME and Energy Exchange update cycle completed")
+        else:
+            _log(f"WARNING: exchange collection incomplete (IME={ime_rc}, energy={energy_rc}); "
+                 "the next supervisor cycle will retry")
+    else:
+        _log("IME/Energy Exchange collection not due; retaining their independent checkpoints")
+
     state["last_cycle_at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
     state["last_cycle_epoch"] = time.time()
-    if update_rc == 0:
-        _log("incremental update cycle completed")
-    else:
-        _log(f"WARNING: incremental update failed (exit={update_rc}); it will be retried next cycle")
     return state
 
 
@@ -202,6 +254,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         _positive_seconds("TSETMC_CYCLE_INTERVAL_SECONDS", CYCLE_SECONDS)
         _positive_seconds("TSETMC_DISCOVERY_INTERVAL_SECONDS", DISCOVERY_SECONDS)
+        _positive_seconds("TSETMC_EXCHANGE_INTERVAL_SECONDS", EXCHANGE_INTERVAL_SECONDS)
         _positive_seconds("TSETMC_MIN_INTERVAL_SECONDS", MIN_INTERVAL, allow_zero=True)
     except ValueError as exc:
         parser.error(str(exc))
@@ -228,7 +281,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         with singleton_lock(LOCK_PATH):
             state = _load_state(STATE_PATH)
-            _log(f"started; MARKET_SOURCE_DB_PATH={DB_PATH}; cycle={CYCLE_SECONDS}s; discovery={DISCOVERY_SECONDS}s")
+            _log(f"started; MARKET_SOURCE_DB_PATH={DB_PATH}; cycle={CYCLE_SECONDS}s; "
+                 f"discovery={DISCOVERY_SECONDS}s; exchanges={EXCHANGE_INTERVAL_SECONDS}s")
             while not STOP.is_set():
                 cycle_started = time.monotonic()
                 state = run_cycle(state=state)
