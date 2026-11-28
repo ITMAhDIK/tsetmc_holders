@@ -25,10 +25,13 @@ uncertain instrument is ``review``, never silently eligible):
     primary evidence; the symbol pattern (``ض``/``ط`` + underlying +
     digits) and the derivatives board corroborate but are never the
     only evidence.
-3.  Positive ETF units or non-zero NAV -> fund.  (A merely present
-    ``nav`` field, or ``nav = 0``, is NOT a signal: TSETMC returns
-    ``nav = 0`` for ordinary shares too.)
-4.  Explicit fund title (``صندوق``, ``ص.س``, ``ص.ج``, ``ص.خ``) -> fund.
+3.  Positive ETF units -> exchange-traded fund; eligible only on a
+    verified TSE/IFB/IFB Base board. A non-zero NAV without positive ETF
+    units -> non-ETF fund and remains excluded. (``nav = 0`` is not a
+    signal: TSETMC returns it for ordinary shares too.)
+4.  Explicit ETF board title (``بازار صندوق های قابل معامله``) on a
+    verified listed-equity board -> exchange-traded fund. Other explicit
+    fund titles remain excluded.
 5.  Bare ``ص.``/``ص `` title with no corroborating fund evidence
     (no units, no NAV, no fund board title) -> review.  Two such
     instruments (``كيميا``/``كيميا3``) carry ordinary-share board
@@ -50,9 +53,9 @@ uncertain instrument is ``review``, never silently eligible):
     -> commodity instrument.
 10. Housing-loan-privilege title (``امتیاز``) or other certificate
     title (``گواهي`` other than producer-credit) -> other non-equity.
-11. Fund board title (``بازار صندوق های قابل معامله``,
-    ``صندوق های کالایی``) or commodity board title, when the title
-    itself gave no type -> fund / commodity respectively.
+11. Commodity/energy market flows are retained as distinct excluded
+    universe segments after specific instrument-title checks. Commodity
+    fund boards (``صندوق های کالایی``) remain non-ETF funds.
 12. Option-like symbol (``ض``/``ط`` + trailing digits) on the
     derivatives board (``flow = 3``) with a title that does not
     confirm an option -> review.  Neither the prefix nor ``flow = 3``
