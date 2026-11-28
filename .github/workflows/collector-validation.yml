@@ -43,6 +43,10 @@ jobs:
         env:
           TLOOMBERG_SITE_REPO: ${{ github.workspace }}/_site_checkout
         run: python -m pytest -q
+      - name: Validate always-on supervisor and exchange scheduling
+        run: |
+          python -m py_compile collector_daemon.py runtime_patch.py
+          python -m unittest discover -s runtime_tests -v
       - name: Run 1,000-symbol crash/restart stress test on disposable synthetic database
         working-directory: _source_extract/tsetmc_holders
         run: python tests/stress_test_1000.py --symbols 1000 --workers 8 --worker-queue 16 --crash-after 250
