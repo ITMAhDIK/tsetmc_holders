@@ -8,8 +8,10 @@ A. Market (``market``): where the instrument trades, from the board
    only when no board label is available at all.  The label/flow
    correspondence was verified on the full discovered universe
    (2026-11-02: 3,668 instruments carry both, zero disagreements):
-   flow 1 = TSE boards, 2 = IFB boards, 4 = IFB Base Market,
-   3 = derivatives board, 6/7 = commodity/energy boards.
+   flow 1 = TSE, 2 = IFB, 3 = derivatives/debt, 4 = IFB Base,
+   6 = Energy Exchange, 7 = IME, 18 = funds, 19 = professional market.
+   The detailed IFB/TSE board code (F1/F2/F3, N1/N2/N3) is checked
+   independently; a broad flow is not proof that every submarket is a share board.
 
 B. Instrument type (``kind`` / ``category``): what the instrument
    is, from its title, ETF signals and detailed board title
@@ -25,9 +27,9 @@ uncertain instrument is ``review``, never silently eligible):
     primary evidence; the symbol pattern (``ض``/``ط`` + underlying +
     digits) and the derivatives board corroborate but are never the
     only evidence.
-3.  Positive ETF units -> exchange-traded fund; eligible only on a
-    verified TSE/IFB/IFB Base board. A non-zero NAV without positive ETF
-    units -> non-ETF fund and remains excluded. (``nav = 0`` is not a
+3.  Positive ETF units -> exchange-traded fund; eligible on a verified
+    listed equity board or the dedicated funds flow (18). A non-zero NAV
+    without positive ETF units -> non-ETF fund and remains excluded. (``nav = 0`` is not a
     signal: TSETMC returns it for ordinary shares too.)
 4.  Explicit ETF board title (``بازار صندوق های قابل معامله``) on a
     verified listed-equity board -> exchange-traded fund. Other explicit
@@ -53,9 +55,9 @@ uncertain instrument is ``review``, never silently eligible):
     -> commodity instrument.
 10. Housing-loan-privilege title (``امتیاز``) or other certificate
     title (``گواهي`` other than producer-credit) -> other non-equity.
-11. Commodity/energy market flows are retained as distinct excluded
-    universe segments after specific instrument-title checks. Commodity
-    fund boards (``صندوق های کالایی``) remain non-ETF funds.
+11. Energy flow 6, IME flow 7 and professional flow 19 remain distinct
+    universe segments; none is routed into the equity holder pipeline.
+    The dedicated funds flow 18 remains excluded unless ETF units prove it is an ETF.
 12. Option-like symbol (``ض``/``ط`` + trailing digits) on the
     derivatives board (``flow = 3``) with a title that does not
     confirm an option -> review.  Neither the prefix nor ``flow = 3``
@@ -87,16 +89,23 @@ from typing import Mapping
 
 from utils.text import normalize_fa
 
-MARKETS = ("TSE", "IFB", "IFB_BASE", "OTHER", "COMMODITY", "ENERGY", "UNKNOWN")
+MARKETS = ("TSE", "IFB", "IFB_BASE", "OTHER", "ENERGY", "COMMODITY", "FUNDS", "PROFESSIONAL", "UNKNOWN")
 CATEGORIES = ("ordinary_equity", "exchange_traded_fund", "call_option", "put_option", "investment_fund", "debt_security",
               "subscription_right", "future_contract", "other_derivative", "commodity_instrument",
               "energy_instrument", "other_non_equity", "unclassified")
 DECISIONS = ("eligible", "excluded", "review")
 
-_FLOW_MARKETS = {"1": "TSE", "2": "IFB", "4": "IFB_BASE", "3": "OTHER", "6": "COMMODITY", "7": "ENERGY"}
+_FLOW_MARKETS = {"1": "TSE", "2": "IFB", "3": "OTHER", "4": "IFB_BASE",
+                  "6": "ENERGY", "7": "COMMODITY", "18": "FUNDS", "19": "PROFESSIONAL"}
 _FUND_BOARD_TITLES = {"بازار صندوق های قابل معامله", "صندوق های کالایی"}
 _DEBT_BOARD_TITLE = "بازار اوراق بدهی"
 _COMMODITY_BOARD_TITLE = "بورس کالا"
+_ENERGY_BOARD_TITLE = "بورس انرژی"
+_IFB_ELIGIBLE_CGR_CODES = {"F1", "F2"}
+_TSE_ELIGIBLE_CGR_CODES = {"N1", "N2"}
+_IFB_ELIGIBLE_BOARD_TITLES = {"بازار اول فرابورس", "بازار دوم فرابورس",
+                              "بازار شرکت های کوچک و متوسط", "بازار نوآفرین"}
+_IFB_REVIEW_BOARD_MARKERS = ("بازار سوم فرابورس", "بازار توافقی", "بازار ابزارهای نوین مالی")
 
 
 @dataclass(frozen=True)
@@ -238,7 +247,7 @@ def classify(ev: Evidence, flow_title_markets: Mapping[str, str]) -> Classificat
     # verified TSE/IFB/Base boards can use the existing daily-price and
     # shareholder-history pipeline; other fund products remain excluded.
     if ev.etf_issued_units is not None and ev.etf_issued_units > 0:
-        decision = "eligible" if market in ("TSE", "IFB", "IFB_BASE") else ("review" if market == "UNKNOWN" else "excluded")
+        decision = "eligible" if market in ("TSE", "IFB", "IFB_BASE", "FUNDS") else ("review" if market == "UNKNOWN" else "excluded")
         return Classification(ins, market, "exchange_traded_fund", decision, "exchange_traded_fund",
                               "GetInstrumentInfo reports positive ETF issued units; "
                               "eligible only on a verified TSE/IFB/IFB Base board")
@@ -249,13 +258,18 @@ def classify(ev: Evidence, flow_title_markets: Mapping[str, str]) -> Classificat
                               "GetInstrumentInfo carries non-zero NAV without positive ETF units")
     # An explicit listed-ETF board title is sufficient on verified TSE/IFB/Base.
     if cgrt == "بازار صندوق های قابل معامله":
-        decision = "eligible" if market in ("TSE", "IFB", "IFB_BASE") else ("review" if market == "UNKNOWN" else "excluded")
+        decision = "eligible" if market in ("TSE", "IFB", "IFB_BASE", "FUNDS") else ("review" if market == "UNKNOWN" else "excluded")
         return Classification(ins, market, "exchange_traded_fund", decision, "exchange_traded_fund",
                               "explicit exchange-traded-fund board title; requires verified TSE/IFB board")
     # 4. Explicit non-ETF fund title.
     if _is_fund_title_strong(t):
         return Classification(ins, market, "investment_fund", "excluded", "investment_fund",
                               f"explicit fund title {t!r} (صندوق / ص.س / ص.ج / ص.خ)")
+    # Flow 18 is the dedicated funds market. A row that has no positive
+    # ETF-unit evidence is not eligible, regardless of its title abbreviation.
+    if market == "FUNDS":
+        return Classification(ins, market, "investment_fund", "excluded", "investment_fund",
+                              "TSETMC flow 18: fund instrument without verified positive ETF units")
     # 5. Bare fund abbreviation without corroboration -> review, never
     # eligible and never silently a fund.
     if _is_fund_title_weak(t):
@@ -283,10 +297,14 @@ def classify(ev: Evidence, flow_title_markets: Mapping[str, str]) -> Classificat
         return Classification(ins, market, "future_contract", "excluded", "future_contract",
                               f"futures title {t!r} (آتی contract, not a share)")
 
-    # 9. Commodity instruments.
-    if _is_commodity_title(t) or cgrt == _COMMODITY_BOARD_TITLE:
-        why = f"commodity title {t!r}" if _is_commodity_title(t) else "commodity board title بورس کالا"
-        return Classification(ins, market, "commodity_instrument", "excluded", "commodity_instrument", why)
+    # 9. Exchange-specific instruments are kept in their own universe
+    # segments. Flow 6 = Energy Exchange; flow 7 = IME (commodity).
+    if market == "ENERGY" or cgrt == _ENERGY_BOARD_TITLE:
+        return Classification(ins, "ENERGY", "energy_instrument", "excluded", "energy_instrument",
+                              "TSETMC flow 6 / Energy Exchange board; use the energy-market collector")
+    if market == "COMMODITY" or _is_commodity_title(t) or cgrt == _COMMODITY_BOARD_TITLE:
+        why = f"commodity title {t!r}" if _is_commodity_title(t) else "TSETMC flow 7 / IME board"
+        return Classification(ins, "COMMODITY", "commodity_instrument", "excluded", "commodity_instrument", why)
 
     # 11. Other non-equity: housing-loan privileges, other certificates.
     if t.startswith("امتیاز"):
@@ -317,7 +335,30 @@ def classify(ev: Evidence, flow_title_markets: Mapping[str, str]) -> Classificat
                               f"title {t!r} does not confirm an option; prefix and flow alone "
                               "never classify an option")
 
-    # 15. Market stage.
+    # 15. Detailed board eligibility. TSE N1/N2 and IFB F1/F2 are
+    # confirmed listed-share sections. TSE N3 / IFB F3, agreements and
+    # new-financial-instrument markets stay in review. The official IFB
+    # admission rules distinguish these markets; flow=2 alone is not enough.
+    board_code = (ev.cgr_val_cot or "").strip().upper()
+    if market == "TSE" and board_code and board_code not in _TSE_ELIGIBLE_CGR_CODES:
+        return Classification(ins, market, "unclassified", "review", "unclassified",
+                              f"unverified TSE board code {board_code!r}")
+    if market == "IFB":
+        if any(marker in cgrt for marker in _IFB_REVIEW_BOARD_MARKERS):
+            return Classification(ins, market, "unclassified", "review", "unclassified",
+                                  f"IFB board title {ev.cgr_val_cot_title!r} is not a confirmed share-listing market")
+        if board_code and board_code not in _IFB_ELIGIBLE_CGR_CODES:
+            return Classification(ins, market, "unclassified", "review", "unclassified",
+                                  f"IFB board code {board_code!r} is not confirmed as a listed-share market")
+        if not board_code and cgrt and cgrt not in _IFB_ELIGIBLE_BOARD_TITLES:
+            return Classification(ins, market, "unclassified", "review", "unclassified",
+                                  f"IFB board title {ev.cgr_val_cot_title!r} is not confirmed as a share-listing market")
+        if not board_code and not cgrt:
+            return Classification(ins, market, "unclassified", "review", "unclassified",
+                                  "IFB submarket code/title is missing; broad flow 2 is insufficient evidence")
+    if market == "PROFESSIONAL":
+        return Classification(ins, market, "unclassified", "review", "unclassified",
+                              "TSETMC flow 19 professional market is kept separate pending admission verification")
     if unmapped:
         return Classification(ins, "UNKNOWN", "unclassified", "review", "unclassified",
                               f"board label {ev.flow_title!r} has no operator-verified mapping")
@@ -427,8 +468,9 @@ def load_market_mapping(path: str | Path | None) -> dict[str, str]:
         raise ValueError(f"equity market mapping {p} must contain an object 'flow_title_markets'")
     mapping = {}
     for label, market in raw.items():
-        if market not in ("TSE", "IFB", "IFB_BASE", "OTHER", "COMMODITY", "ENERGY"):
+        if market not in ("TSE", "IFB", "IFB_BASE", "OTHER", "COMMODITY", "ENERGY",
+                      "FUNDS", "PROFESSIONAL"):
             raise ValueError(f"equity market mapping {p}: label {label!r} maps to {market!r}, "
-                             f"expected TSE, IFB, IFB_BASE, OTHER, COMMODITY or ENERGY")
+                             "expected TSE, IFB, IFB_BASE, OTHER, COMMODITY, ENERGY, FUNDS or PROFESSIONAL")
         mapping[str(label)] = market
     return mapping
