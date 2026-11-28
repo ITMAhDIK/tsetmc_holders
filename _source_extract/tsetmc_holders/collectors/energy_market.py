@@ -121,7 +121,9 @@ class EnergyMarketCollector:
     def collect_trade_day(self, day: date, *, force: bool = False) -> dict:
         day_key = day.isoformat()
         jalali = to_jalali_str(day)
-        summary = {"date": day_key, "physical_rows": 0, "power_rows": 0, "skipped": 0, "pages": 0}
+        summary = {"date": day_key, "physical_rows": 0, "power_rows": 0,
+                   "skipped": 0, "pages": 0, "pending": 0}
+        is_current_day = day_key == date.today().isoformat()
         for market, endpoint in ENDPOINTS.items():
             dataset = f"trades_{market}"
             if not force and self.repository.checkpoint_done("energy", dataset, day_key):
@@ -136,11 +138,22 @@ class EnergyMarketCollector:
                 normalized = []
                 for row in rows:
                     normalized.append({**row, "record_key": _stable_key(row), "raw": row})
-                written = self.repository.upsert_energy_trades(day_key, market, normalized)
+                # Replace a daily stream atomically when the API returns rows;
+                # this also removes records no longer in the provider snapshot.
+                # An empty response never deletes already stored trades.
+                written = self.repository.upsert_energy_trades(
+                    day_key, market, normalized, replace=bool(normalized)
+                )
+                if is_current_day:
+                    status = "pending"
+                    detail = "current_day_provisional; will be refreshed on the next cycle"
+                    summary["pending"] += 1
+                else:
+                    status = "completed"
+                    detail = "valid_empty_response; existing rows retained" if not rows else None
                 self.repository.mark_checkpoint(
-                    "energy", dataset, day_key, "completed",
-                    row_count=len(rows), page_count=pages,
-                    detail="valid_empty_response" if not rows else None,
+                    "energy", dataset, day_key, status,
+                    row_count=len(rows), page_count=pages, detail=detail,
                 )
                 summary[f"{market}_rows"] = written
                 summary["pages"] += pages
@@ -156,7 +169,9 @@ class EnergyMarketCollector:
 
     def collect_offers(self, snapshot_date: date, *, force: bool = False) -> dict:
         snapshot_key = snapshot_date.isoformat()
-        summary = {"snapshot_date": snapshot_key, "physical_offers": 0, "power_offers": 0, "skipped": 0}
+        summary = {"snapshot_date": snapshot_key, "physical_offers": 0,
+                   "power_offers": 0, "skipped": 0, "pending": 0}
+        is_current_snapshot = snapshot_key == date.today().isoformat()
         for market, (endpoint, page_size) in OFFER_ENDPOINTS.items():
             dataset = f"offers_{market}"
             if not force and self.repository.checkpoint_done("energy", dataset, snapshot_key):
@@ -168,11 +183,20 @@ class EnergyMarketCollector:
                     self.client, endpoint, page_size=page_size, max_pages=self.offer_page_cap,
                     first_page_only=True,
                 )
-                written = self.repository.replace_energy_offers(snapshot_key, market, rows)
+                # Current offer lists are rolling snapshots. Do not clear
+                # an existing snapshot on an empty response before publication.
+                written = (self.repository.replace_energy_offers(snapshot_key, market, rows)
+                           if rows else 0)
+                if is_current_snapshot:
+                    status = "pending"
+                    detail = "current_offer_snapshot_provisional; will be refreshed"
+                    summary["pending"] += 1
+                else:
+                    status = "completed"
+                    detail = "valid_empty_snapshot; existing rows retained" if not rows else None
                 self.repository.mark_checkpoint(
-                    "energy", dataset, snapshot_key, "completed",
-                    row_count=written, page_count=pages,
-                    detail="valid_empty_snapshot" if not rows else None,
+                    "energy", dataset, snapshot_key, status,
+                    row_count=written, page_count=pages, detail=detail,
                 )
                 summary[f"{market}_offers"] = written
             except Exception as exc:
@@ -190,7 +214,8 @@ class EnergyMarketCollector:
                       offer_snapshot_date: date | None = None) -> dict:
         result = {
             "exchange": "energy", "from_date": start_date.isoformat(), "to_date": end_date.isoformat(),
-            "days": 0, "skipped_days": 0, "physical_rows": 0, "power_rows": 0,
+            "days": 0, "skipped_days": 0, "pending_streams": 0,
+            "physical_rows": 0, "power_rows": 0,
             "pages": 0, "failed": [], "offers": None,
         }
         for day in _dated_days(start_date, end_date):
@@ -202,6 +227,7 @@ class EnergyMarketCollector:
                 continue
             result["days"] += 1
             result["skipped_days"] += row["skipped"] // 2
+            result["pending_streams"] += row["pending"]
             result["physical_rows"] += row["physical_rows"]
             result["power_rows"] += row["power_rows"]
             result["pages"] += row["pages"]
@@ -209,6 +235,7 @@ class EnergyMarketCollector:
             snapshot = offer_snapshot_date or date.today()
             try:
                 result["offers"] = self.collect_offers(snapshot, force=force)
+                result["pending_streams"] += result["offers"]["pending"]
             except Exception as exc:
                 result["failed"].append({"date": snapshot.isoformat(), "dataset": "offers",
                                          "error": f"{type(exc).__name__}: {exc}"})
