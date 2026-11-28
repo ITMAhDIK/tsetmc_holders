@@ -109,7 +109,8 @@ def test_gate_blocks_other_listed_options(tmp_path):
 @pytest.mark.parametrize("label,flow", [("BOARD_TSE", 1), ("BOARD_IFB", 2), ("BOARD_BASE", 4)])
 def test_gate_allows_ordinary_equity(env, label, flow):
     cfg, repo, client, _fake = env
-    _seed(repo, _ev(INS, "تست", "شرکت تست", label, flow))
+    _seed(repo, _ev(INS, "تست", "شرکت تست", label, flow,
+                   cgr=("N1" if label == "BOARD_TSE" else "F1" if label == "BOARD_IFB" else None)))
     res = Pipeline(cfg, repo, client, gate=EligibilityGate(repo, client, cfg, MAPPING)).process("تست")
     assert res.status == "completed", res.error
     assert res.gate_skipped is False
@@ -248,7 +249,7 @@ def test_no_historical_request_for_excluded_metadata_path(tmp_path):
         if f"GetInstrumentInfo/{elig_ins}" in url:
             return httpx.Response(200, json={"instrumentInfo": {
                 "insCode": elig_ins, "lVal18AFC": "ELIG", "lVal30": "Company Elig",
-                "flowTitle": "BOARD_TSE", "cgrValCot": "Z1", "zTitad": 1000000}})
+                "flowTitle": "BOARD_TSE", "cgrValCot": "N1", "zTitad": 1000000}})
         raise AssertionError(f"unexpected network request: {url}")
 
     client = TsetmcClient(cfg, repo, transport=httpx.MockTransport(handler), sleep=lambda s: None)
