@@ -13,7 +13,7 @@ from typing import Iterable
 MARKET_SEGMENT_SCHEMA = """
 CREATE TABLE IF NOT EXISTS market_segment_checkpoints (
     exchange TEXT NOT NULL, dataset TEXT NOT NULL, period_key TEXT NOT NULL,
-    status TEXT NOT NULL CHECK(status IN ('running','completed','failed')),
+    status TEXT NOT NULL CHECK(status IN ('running','pending','completed','failed')),
     row_count INTEGER NOT NULL DEFAULT 0, page_count INTEGER NOT NULL DEFAULT 0,
     detail TEXT, checksum TEXT, updated_at TEXT NOT NULL, completed_at TEXT,
     PRIMARY KEY(exchange, dataset, period_key)
@@ -91,7 +91,7 @@ class MarketSegmentsRepository:
     def mark_checkpoint(self, exchange: str, dataset: str, period_key: str, status: str,
                         *, row_count: int = 0, page_count: int = 0,
                         detail: str | None = None, checksum: str | None = None) -> None:
-        if status not in ("running", "completed", "failed"):
+        if status not in ("running", "pending", "completed", "failed"):
             raise ValueError(f"invalid checkpoint status: {status}")
         now = utcnow()
         with self.conn:
