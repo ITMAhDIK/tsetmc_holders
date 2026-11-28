@@ -14,6 +14,8 @@ import pytest
 
 from database.repository import Repository
 from database.sqlite import connect
+from database.writer import CentralSQLiteWriter
+from database.writer_connection import WriterConnection
 from providers.tsetmc.models import InstrumentRef
 from services.universe import Classification, Evidence
 from utils.text import normalize_fa
@@ -44,12 +46,19 @@ def _run_site_refresh(refresh_worker_main, SiteApi, source_path, sidecar_path, l
     ], api_factory=SiteApi)
 
 
-def test_real_site_refresh_worker_refreshes_source_rows_committed_only_to_wal(tmp_path):
+def test_real_site_refresh_worker_refreshes_collector_wal_writes_and_serves_api(tmp_path):
+    """Exercise the real collector writer -> site worker -> site API contract.
+
+    This is a cross-repository integration test, not a mock of SiteApi.refresh:
+    the actual standalone worker is run against the source DB produced by the
+    collector schema. All files are disposable and live under pytest's tmp_path.
+    """
     site_root = Path(os.environ.get("TLOOMBERG_SITE_REPO", ""))
     if not site_root.is_dir() or not (site_root / "site_api" / "refresh_worker.py").is_file():
         pytest.skip("set TLOOMBERG_SITE_REPO to a checkout of ITMAhDIK/tsetmc_site")
 
     sys.path.insert(0, str(site_root))
+    writer_connection = None
     try:
         from server import SiteApi
         from site_api.refresh_worker import main as refresh_worker_main
@@ -58,6 +67,8 @@ def test_real_site_refresh_worker_refreshes_source_rows_committed_only_to_wal(tm
         sidecar_path = tmp_path / "site-sidecar.sqlite"
         lock_path = tmp_path / "refresh-worker.lock"
 
+        # The collector's normal DB bootstrap and repositories create source
+        # rows; no hand-written copy of the site's projection logic is used.
         conn = connect(source_path)
         try:
             _seed_company(Repository(conn), "12345678901234567", "TEST",
@@ -65,8 +76,12 @@ def test_real_site_refresh_worker_refreshes_source_rows_committed_only_to_wal(tm
         finally:
             conn.close()
 
-        # First refresh materializes the initial source snapshot.
-        assert _run_site_refresh(refresh_worker_main, SiteApi, source_path, sidecar_path, lock_path) == 0
+        api = SiteApi(str(source_path), str(sidecar_path), str(tmp_path), str(tmp_path))
+
+        # First one-shot run builds a complete Sidecar from the collector DB.
+        assert _run_site_refresh(
+            refresh_worker_main, SiteApi, source_path, sidecar_path, lock_path
+        ) == 0
         sidecar = sqlite3.connect(sidecar_path)
         try:
             row = sidecar.execute(
@@ -74,50 +89,127 @@ def test_real_site_refresh_worker_refreshes_source_rows_committed_only_to_wal(tm
                 ("12345678901234567",),
             ).fetchone()
             assert row == ("TEST", "TSE")
+            first_fingerprint = sidecar.execute(
+                "SELECT value FROM site_meta WHERE key='db_fingerprint'"
+            ).fetchone()[0]
+            assert first_fingerprint == api._source_fingerprint()
             assert sidecar.execute(
                 "SELECT value FROM site_meta WHERE key='last_refresh'"
             ).fetchone()[0]
+            assert sidecar.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='site_holder_history'"
+            ).fetchone()
         finally:
             sidecar.close()
 
-        # Keep a WAL-mode writer connection open and disable auto-checkpoint.
-        # The second insert is committed and visible to read-only connections,
-        # but the main database file's stat fingerprint does not change.
-        writer_conn = connect(source_path)
+        # The public market-watch service must read the projection produced by
+        # the worker, not a collector-private or stale in-memory data structure.
+        first_api_result = api.market_watch({"q": ["TEST"], "limit": ["10"]})
+        assert first_api_result["total"] == 1
+        assert first_api_result["rows"][0]["symbol"] == "TEST"
+
+        # Prove the worker's unchanged-source short-circuit. A sentinel edit
+        # to the disposable Sidecar must survive a second run when the source
+        # fingerprint is identical; otherwise the worker rebuilt needlessly.
+        sidecar = sqlite3.connect(sidecar_path)
         try:
-            writer_conn.execute("PRAGMA wal_autocheckpoint=0")
-            main_before = source_path.stat()
-            _seed_company(Repository(writer_conn), "22345678901234567", "TEST2",
-                          "Second WAL-only Company", "2026-11-28")
-            main_after = source_path.stat()
-            wal_path = Path(str(source_path) + "-wal")
-            assert (main_after.st_size, main_after.st_mtime_ns) == (
-                main_before.st_size, main_before.st_mtime_ns
+            sidecar.execute(
+                "UPDATE site_watch SET symbol='NO_REBUILD_EXPECTED' WHERE ins_code=?",
+                ("12345678901234567",),
             )
-            assert wal_path.is_file() and wal_path.stat().st_size > 0
-
-            # The actual standalone worker must notice the WAL-only source
-            # change and rebuild the separate Sidecar projection.
-            assert _run_site_refresh(
-                refresh_worker_main, SiteApi, source_path, sidecar_path, lock_path
-            ) == 0
-            sidecar = sqlite3.connect(sidecar_path)
-            try:
-                rows = sidecar.execute(
-                    "SELECT symbol, market FROM site_watch ORDER BY symbol"
-                ).fetchall()
-                assert rows == [("TEST", "TSE"), ("TEST2", "TSE")]
-            finally:
-                sidecar.close()
+            sidecar.execute(
+                "UPDATE site_meta SET value='NO_REBUILD_EXPECTED' WHERE key='last_refresh'"
+            )
+            sidecar.commit()
         finally:
-            writer_conn.close()
+            sidecar.close()
+        assert _run_site_refresh(
+            refresh_worker_main, SiteApi, source_path, sidecar_path, lock_path
+        ) == 0
+        sidecar = sqlite3.connect(sidecar_path)
+        try:
+            assert sidecar.execute(
+                "SELECT symbol FROM site_watch WHERE ins_code=?",
+                ("12345678901234567",),
+            ).fetchone()[0] == "NO_REBUILD_EXPECTED"
+            assert sidecar.execute(
+                "SELECT value FROM site_meta WHERE key='last_refresh'"
+            ).fetchone()[0] == "NO_REBUILD_EXPECTED"
+            assert sidecar.execute(
+                "SELECT value FROM site_meta WHERE key='db_fingerprint'"
+            ).fetchone()[0] == first_fingerprint
+        finally:
+            sidecar.close()
 
+        # Use the same single-owner writer adapter as production collection.
+        # Disable WAL auto-checkpoint so the next committed write is guaranteed
+        # to remain in -wal while the site worker reads it.
+        writer = CentralSQLiteWriter(
+            lambda: connect(source_path),
+            queue_size=16,
+            batch_size=8,
+            flush_interval_s=0.001,
+            thread_name="integration-collector-writer",
+        )
+        writer_connection = WriterConnection(writer)
+        writer_connection.execute("PRAGMA wal_autocheckpoint=0")
+
+        main_before = source_path.stat()
+        _seed_company(Repository(writer_connection), "22345678901234567", "TEST2",
+                      "Second WAL-only Company", "2026-11-28")
+        main_after = source_path.stat()
+        wal_path = Path(str(source_path) + "-wal")
+        assert (main_after.st_size, main_after.st_mtime_ns) == (
+            main_before.st_size, main_before.st_mtime_ns
+        )
+        assert wal_path.is_file() and wal_path.stat().st_size > 0
+
+        # The real standalone worker must notice the WAL-only source change,
+        # rebuild the Sidecar, and refresh the fingerprint marker.
+        assert _run_site_refresh(
+            refresh_worker_main, SiteApi, source_path, sidecar_path, lock_path
+        ) == 0
+        sidecar = sqlite3.connect(sidecar_path)
+        try:
+            rows = sidecar.execute(
+                "SELECT symbol, market FROM site_watch ORDER BY symbol"
+            ).fetchall()
+            assert rows == [("TEST", "TSE"), ("TEST2", "TSE")]
+            refreshed_fingerprint = sidecar.execute(
+                "SELECT value FROM site_meta WHERE key='db_fingerprint'"
+            ).fetchone()[0]
+            assert refreshed_fingerprint != first_fingerprint
+            assert refreshed_fingerprint == api._source_fingerprint()
+            assert sidecar.execute(
+                "SELECT value FROM site_meta WHERE key='last_refresh'"
+            ).fetchone()[0] != "NO_REBUILD_EXPECTED"
+        finally:
+            sidecar.close()
+
+        # The website's market-watch API sees the second collector commit only
+        # after the Refresh Worker has projected it into the Sidecar.
+        second_api_result = api.market_watch({"q": ["TEST2"], "limit": ["10"]})
+        assert second_api_result["total"] == 1
+        assert second_api_result["rows"][0]["symbol"] == "TEST2"
+
+        # The worker did not checkpoint or otherwise mutate the collector's
+        # source DB. The WAL-only write remains visible to read-only readers.
+        main_after_refresh = source_path.stat()
+        assert (main_after_refresh.st_size, main_after_refresh.st_mtime_ns) == (
+            main_before.st_size, main_before.st_mtime_ns
+        )
         ro = sqlite3.connect(f"file:{source_path.as_posix()}?mode=ro", uri=True)
         try:
             assert ro.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+            assert ro.execute(
+                "SELECT COUNT(*) FROM companies WHERE ins_code IN (?,?)",
+                ("12345678901234567", "22345678901234567"),
+            ).fetchone()[0] == 2
             with pytest.raises(sqlite3.OperationalError):
                 ro.execute("INSERT INTO companies(ins_code,symbol) VALUES ('bad','bad')")
         finally:
             ro.close()
     finally:
+        if writer_connection is not None:
+            writer_connection.close()
         sys.path.remove(str(site_root))
