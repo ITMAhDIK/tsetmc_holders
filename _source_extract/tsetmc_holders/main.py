@@ -500,6 +500,9 @@ def main(argv: list[str] | None = None) -> int:
                 log.info("Discovery: eligible TSE=%d IFB=%d IFB Base=%d; excluded=%s; review=%d; ambiguous_symbols=%d",
                          report["eligible_tse"], report["eligible_ifb"], report["eligible_ifb_base"],
                          report["excluded_by_category"], report["review"], report["ambiguous_symbols"])
+                log.info("Discovery: eligible by market=%s (ETFs=%d); excluded by market=%s; review by market=%s",
+                         report["eligible_by_market"], report["eligible_etf"],
+                         report["excluded_by_market"], report["review_by_market"])
                 log.info("Discovery: info_status=%s flow_title_sources=%s",
                          report["info_status"], report["flow_title_sources"])
                 for value, n in sorted(report["flow_title_values"].items(), key=lambda kv: -kv[1]):
