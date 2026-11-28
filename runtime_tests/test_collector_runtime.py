@@ -39,7 +39,7 @@ class SupervisorTests(unittest.TestCase):
         with patch.multiple(
             daemon,
             APP_DIR=Path("/app"),
-            DB_PATH=Path("/data/market.sqlite"),
+            DB_PATH=Path("/srv/tloomberg/data/current-holdings.sqlite"),
             OUTPUT_DIR=Path("/data/output"),
             LOG_DIR=Path("/data/logs"),
             MARKET_MAPPING=Path("/app/equity_markets.json"),
@@ -50,16 +50,23 @@ class SupervisorTests(unittest.TestCase):
             cmd = daemon.build_update_command()
         self.assertIn("--download-equities", cmd)
         self.assertIn("--update", cmd)
+        self.assertIn("/srv/tloomberg/data/current-holdings.sqlite", cmd)
         self.assertNotIn("--force-refresh", cmd)
+
+    def test_database_path_has_no_market_sqlite_fallback(self):
+        self.assertEqual(daemon.DB_PATH, Path("/__missing_source_db__"))
 
     def test_discovery_then_update_persists_only_successful_discovery(self):
         calls = []
         def runner(command):
             calls.append(command)
             return 0
-        with patch.object(daemon, "DISCOVERY_SECONDS", 3600), \
-             patch.object(daemon, "build_discovery_command", return_value=["discover"]), \
-             patch.object(daemon, "build_update_command", return_value=["update"]):
+        with patch.multiple(
+            daemon,
+            DISCOVERY_SECONDS=3600,
+            build_discovery_command=lambda: ["discover"],
+            build_update_command=lambda: ["update"],
+        ):
             state = daemon.run_cycle(state={}, now=10_000, command_runner=runner)
         self.assertEqual(calls, [["discover"], ["update"]])
         self.assertEqual(state["last_discovery_epoch"], 10_000)
@@ -70,9 +77,12 @@ class SupervisorTests(unittest.TestCase):
         def runner(command):
             calls.append(command)
             return 1 if command == ["discover"] else 0
-        with patch.object(daemon, "DISCOVERY_SECONDS", 3600), \
-             patch.object(daemon, "build_discovery_command", return_value=["discover"]), \
-             patch.object(daemon, "build_update_command", return_value=["update"]):
+        with patch.multiple(
+            daemon,
+            DISCOVERY_SECONDS=3600,
+            build_discovery_command=lambda: ["discover"],
+            build_update_command=lambda: ["update"],
+        ):
             state = daemon.run_cycle(state={"last_discovery_epoch": 0}, now=10_000,
                                      command_runner=runner)
         self.assertEqual(calls, [["discover"], ["update"]])
