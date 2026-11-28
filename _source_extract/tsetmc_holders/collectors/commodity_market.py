@@ -118,7 +118,7 @@ class CommodityMarketCollector:
                     # empty response before the session is final. Keep the
                     # checkpoint pending so the next daemon cycle re-fetches
                     # this date; only a historical date is final.
-                    status = "pending"
+                    status = "running"
                     detail = "current_day_provisional; will be refreshed on the next cycle"
                     summary["pending"] += 1
                 else:
