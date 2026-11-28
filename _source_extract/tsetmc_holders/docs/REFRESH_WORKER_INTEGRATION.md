@@ -55,9 +55,9 @@ mount permissions and refresh duration.
 
 The Collector validation workflow checks out the Refresh Worker fix branch of
 `ITMAhDIK/tsetmc_site`, runs the complete Collector test suite (including this
-cross-repository integration test), and runs the complete Site regression
-suite separately. It also runs the supervisor tests and the synthetic
-1,000-symbol crash/restart test. A green workflow therefore verifies both
-repositories' automated suites against the checked-out worker branch; it does
-not claim that the production-sized source database or production network was
-tested.
+cross-repository integration test), and runs the focused Site Refresh Worker
+regression tests. It also runs the supervisor tests and the synthetic
+1,000-symbol crash/restart test. The Site repository's own pull-request CI runs
+the complete Site suite, including its PostgreSQL-backed service tests; that
+workflow must also pass. Neither workflow claims that the production-sized
+source database or production network was tested.

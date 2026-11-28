@@ -44,9 +44,9 @@ jobs:
         env:
           TLOOMBERG_SITE_REPO: ${{ github.workspace }}/_site_checkout
         run: python -m pytest -q
-      - name: Run the complete Tloomberg Site regression suite
+      - name: Run the Site Refresh Worker regression suite
         working-directory: _site_checkout
-        run: python -m pytest -q
+        run: python -m pytest -q tests/architecture/test_refresh_worker.py
       - name: Validate always-on supervisor and exchange scheduling
         run: |
           python -m py_compile collector_daemon.py runtime_patch.py
