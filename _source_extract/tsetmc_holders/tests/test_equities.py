@@ -577,3 +577,34 @@ def test_option_underlying_parsing():
     assert _option_underlying(None) == "unknown"
     assert _option_underlying("") == "unknown"
     assert _option_underlying("something else") == "unknown"
+
+
+def test_run_equities_uses_bounded_workers_for_stored_eligible_universe(env, monkeypatch):
+    import threading
+    import time
+    from types import SimpleNamespace
+
+    cfg, repo, _client = env
+    _eligible(repo, TSE, "TSE1", "TSE")
+    _eligible(repo, IFB, "IFB1", "IFB")
+    monkeypatch.setattr(eq, "export_one", lambda *args: (None, True, None))
+    seen = []
+    lock = threading.Lock()
+    active = 0
+    peak = 0
+
+    def process(ins):
+        nonlocal active, peak
+        with lock:
+            active += 1
+            peak = max(peak, active)
+        time.sleep(0.01)
+        with lock:
+            seen.append(ins)
+            active -= 1
+        return SimpleNamespace(status="completed", symbol=ins, error=None)
+
+    summary = eq.run_equities(repo, cfg, process, workers=2, max_queue=2)
+    assert summary["downloaded"] == 2
+    assert len(seen) == 2 and set(seen) == {TSE, IFB}
+    assert peak == 2
