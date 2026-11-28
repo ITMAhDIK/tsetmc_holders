@@ -47,11 +47,29 @@ def test_ifb_sme_and_novafarin_titles_are_eligible():
         assert (result.market, result.decision) == ("IFB", "eligible")
 
 
-def test_ifb_agreement_third_and_new_financial_instruments_are_review():
-    for title in ("بازار توافقی", "بازار ابزارهای نوین مالی", "بازار سوم فرابورس"):
+def test_ifb_agreement_market_is_eligible_for_ordinary_shares():
+    result = classify(Evidence(ins_code="AGREEMENT", symbol="نماد", name="شرکت عادی",
+                               mw_flow=2, cgr_val_cot_title="بازار توافقی"), {})
+    assert (result.market, result.kind, result.decision) == ("IFB", "ordinary_equity", "eligible")
+
+
+def test_ifb_third_and_new_financial_instruments_are_excluded():
+    for title in ("بازار ابزارهای نوین مالی", "بازار سوم فرابورس"):
         result = classify(Evidence(ins_code=title, symbol="نماد", name="شرکت عادی",
                                    mw_flow=2, cgr_val_cot_title=title), {})
-        assert (result.market, result.decision) == ("IFB", "review")
+        assert (result.market, result.kind, result.decision) == (
+            "IFB", "other_non_equity", "excluded")
+    third = classify(Evidence(ins_code="F3", symbol="نماد", name="شرکت عادی",
+                              mw_flow=2, cgr_val_cot="F3"), {})
+    assert (third.market, third.kind, third.decision) == ("IFB", "other_non_equity", "excluded")
+
+
+def test_ifb_base_yellow_orange_red_boards_stay_in_the_share_universe():
+    for title in ("تابلوی زرد", "تابلوی نارنجی", "تابلوی قرمز"):
+        result = classify(Evidence(ins_code=title, symbol="نماد", name="شرکت عادی",
+                                   mw_flow=4, cgr_val_cot_title=title), {})
+        assert (result.market, result.kind, result.decision) == (
+            "IFB_BASE", "ordinary_equity", "eligible")
 
 
 def test_commodity_and_energy_never_pass_ordinary_equity_gate():
