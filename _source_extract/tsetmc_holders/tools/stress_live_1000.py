@@ -81,14 +81,10 @@ def prepare_copy(db_path: Path, symbol_count: int) -> list[str]:
             """DELETE FROM symbol_progress
                WHERE ins_code IN (SELECT ins_code FROM _stress_live_keep)"""
         )
-        # Remove only transient fetch coverage and HTTP response cache from
-        # the disposable copy. Historical observations/holdings are retained.
-        # This forces the load run to exercise real upstream requests rather
-        # than silently benchmarking cached responses or completed date coverage.
-        conn.execute(
-            """DELETE FROM collection_coverage
-               WHERE ins_code IN (SELECT ins_code FROM _stress_live_keep)"""
-        )
+        # Preserve collection_coverage in the disposable copy: those
+        # per-date checkpoints are part of the real incremental workload.
+        # Clear only the transient HTTP response cache so fresh/volatile
+        # endpoint requests actually reach TSETMC during the test.
         conn.execute("DELETE FROM http_cache")
         conn.execute("DELETE FROM fetch_log")
         conn.commit()
