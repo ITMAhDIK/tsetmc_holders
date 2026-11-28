@@ -268,16 +268,7 @@ def classify(ev: Evidence, flow_title_markets: Mapping[str, str]) -> Classificat
         return Classification(ins, market, "future_contract", "excluded", "future_contract",
                               f"futures title {t!r} (آتی contract, not a share)")
 
-    # 9. Exchange-specific non-equity universes. Flow 6/7 is verified
-    # market-watch evidence for the commodity and energy exchanges.
-    if market == "ENERGY" or cgrt == "بورس انرژی":
-        return Classification(ins, "ENERGY", "energy_instrument", "excluded", "energy_instrument",
-                              "energy-exchange instrument; requires its own product-specific collector")
-    if market == "COMMODITY":
-        return Classification(ins, "COMMODITY", "commodity_instrument", "excluded", "commodity_instrument",
-                              "commodity-exchange instrument; requires its own product-specific collector")
-
-    # 10. Commodity instruments.
+    # 9. Commodity instruments.
     if _is_commodity_title(t) or cgrt == _COMMODITY_BOARD_TITLE:
         why = f"commodity title {t!r}" if _is_commodity_title(t) else "commodity board title بورس کالا"
         return Classification(ins, market, "commodity_instrument", "excluded", "commodity_instrument", why)
@@ -290,19 +281,28 @@ def classify(ev: Evidence, flow_title_markets: Mapping[str, str]) -> Classificat
         return Classification(ins, market, "other_non_equity", "excluded", "other_non_equity",
                               f"certificate title {t!r} (گواهی, not a share)")
 
-    # 12. Board-title safety nets for titles that gave no type.
+    # 12. Keep verified commodity and energy exchange flows as distinct
+    # non-equity universe segments after more specific instrument titles.
+    if market == "ENERGY" or cgrt == "بورس انرژی":
+        return Classification(ins, "ENERGY", "energy_instrument", "excluded", "energy_instrument",
+                              "energy-exchange instrument; requires its own product-specific collector")
+    if market == "COMMODITY":
+        return Classification(ins, "COMMODITY", "commodity_instrument", "excluded", "commodity_instrument",
+                              "commodity-exchange instrument; requires its own product-specific collector")
+
+    # 13. Board-title safety nets for titles that gave no type.
     if cgrt in _FUND_BOARD_TITLES:
         return Classification(ins, market, "investment_fund", "excluded", "investment_fund",
                               f"fund board title {ev.cgr_val_cot_title!r} with a non-fund title")
 
-    # 13. Option-like symbol without a confirming title -> review.
+    # 14. Option-like symbol without a confirming title -> review.
     if _is_option_like_symbol(s, ev.mw_flow):
         return Classification(ins, market, "unclassified", "review", "unclassified",
                               f"option-like symbol {s} on the derivatives board (flow 3) but "
                               f"title {t!r} does not confirm an option; prefix and flow alone "
                               "never classify an option")
 
-    # 14. Market stage.
+    # 15. Market stage.
     if unmapped:
         return Classification(ins, "UNKNOWN", "unclassified", "review", "unclassified",
                               f"board label {ev.flow_title!r} has no operator-verified mapping")
