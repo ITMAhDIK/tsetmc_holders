@@ -419,14 +419,32 @@ class UniverseResult:
 
     @property
     def counts(self) -> dict:
-        by_cat: Counter = Counter(c.category for c in self.excluded)
+        decisions = {
+            "eligible": self.eligible,
+            "excluded": self.excluded,
+            "review": self.review,
+        }
+        category_counts = {
+            decision: dict(Counter(c.category for c in rows))
+            for decision, rows in decisions.items()
+        }
+        market_counts = {
+            decision: dict(Counter(c.market for c in rows))
+            for decision, rows in decisions.items()
+        }
         return {
-            "total_discovered": len(self.eligible) + len(self.excluded) + len(self.review),
+            "total_discovered": sum(len(rows) for rows in decisions.values()),
             "eligible_tse": sum(1 for c in self.eligible if c.market == "TSE"),
             "eligible_ifb": sum(1 for c in self.eligible if c.market == "IFB"),
             "eligible_ifb_base": sum(1 for c in self.eligible if c.market == "IFB_BASE"),
+            "eligible_etf": sum(1 for c in self.eligible if c.kind == "exchange_traded_fund"),
             "eligible_total": len(self.eligible),
-            "excluded_by_category": dict(by_cat),
+            "eligible_by_market": market_counts["eligible"],
+            "excluded_by_market": market_counts["excluded"],
+            "review_by_market": market_counts["review"],
+            "eligible_by_category": category_counts["eligible"],
+            "excluded_by_category": category_counts["excluded"],
+            "review_by_category": category_counts["review"],
             "review": len(self.review),
             "duplicates_removed": self.duplicates_removed,
             "ambiguous_symbols": self.ambiguous_symbols,
