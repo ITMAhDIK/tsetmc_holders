@@ -124,6 +124,8 @@ def test_gate_allows_verified_etf_units_on_ifb(env):
     gate = EligibilityGate(repo, client, cfg, MAPPING)
     decision = gate.check(INS)
     assert (decision.eligible, decision.category, decision.market) == (True, "exchange_traded_fund", "IFB")
+    result = Pipeline(cfg, repo, client, gate=gate).process(INS)
+    assert result.status == "completed", result.error
 
 
 def test_gate_still_blocks_non_etf_fund(tmp_path):
