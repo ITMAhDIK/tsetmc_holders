@@ -8,6 +8,7 @@ on:
     paths:
       - "_source_extract/tsetmc_holders/**"
       - ".github/workflows/collector-validation.yml"
+  workflow_dispatch:
 
 permissions:
   contents: read
