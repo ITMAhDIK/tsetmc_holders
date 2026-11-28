@@ -347,15 +347,21 @@ def classify(ev: Evidence, flow_title_markets: Mapping[str, str]) -> Classificat
         if any(marker in cgrt for marker in _IFB_REVIEW_BOARD_MARKERS):
             return Classification(ins, market, "unclassified", "review", "unclassified",
                                   f"IFB board title {ev.cgr_val_cot_title!r} is not a confirmed share-listing market")
-        if board_code and board_code not in _IFB_ELIGIBLE_CGR_CODES:
+        # cgrValCot codes F1/F2 identify the conventional first/second IFB
+        # boards. Newer Novafarin/SME share boards may expose other codes;
+        # their explicit board title is stronger evidence than that legacy
+        # short-code set. Conversely unknown codes without a permitted title
+        # remain in review (never silently broaden flow=2).
+        if cgrt in _IFB_ELIGIBLE_BOARD_TITLES:
+            pass
+        elif board_code in _IFB_ELIGIBLE_CGR_CODES:
+            pass
+        elif board_code:
             return Classification(ins, market, "unclassified", "review", "unclassified",
-                                  f"IFB board code {board_code!r} is not confirmed as a listed-share market")
-        if not board_code and cgrt and cgrt not in _IFB_ELIGIBLE_BOARD_TITLES:
+                                  f"IFB board code {board_code!r} has no verified share-market title")
+        else:
             return Classification(ins, market, "unclassified", "review", "unclassified",
-                                  f"IFB board title {ev.cgr_val_cot_title!r} is not confirmed as a share-listing market")
-        if not board_code and not cgrt:
-            return Classification(ins, market, "unclassified", "review", "unclassified",
-                                  "IFB submarket code/title is missing; broad flow 2 is insufficient evidence")
+                                  "IFB submarket code/title is missing or not a verified share board")
     if market == "PROFESSIONAL":
         return Classification(ins, market, "unclassified", "review", "unclassified",
                               "TSETMC flow 19 professional market is kept separate pending admission verification")
