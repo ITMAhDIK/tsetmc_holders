@@ -188,7 +188,7 @@ class EnergyMarketCollector:
                 written = (self.repository.replace_energy_offers(snapshot_key, market, rows)
                            if rows else 0)
                 if is_current_snapshot:
-                    status = "pending"
+                    status = "running"
                     detail = "current_offer_snapshot_provisional; will be refreshed"
                     summary["pending"] += 1
                 else:
