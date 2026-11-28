@@ -63,9 +63,10 @@ uncertain instrument is ``review``, never silently eligible):
     eligible.  Any other board with no positive type evidence ->
     review.
 
-Eligibility: only ``ordinary_equity`` on TSE, IFB or IFB Base
-Market is ``eligible``.  Every other category is ``excluded``;
-``unclassified`` is always ``review``.
+Eligibility: verified ``ordinary_equity`` and exchange-traded funds with
+positive ETF units / the explicit ETF board title on TSE, IFB or IFB Base
+Market are ``eligible``. Non-ETF funds, commodity funds and all other
+non-equity categories remain excluded; ``unclassified`` is always ``review``.
 
 Titles and symbols are matched after :func:`utils.text.normalize_fa`
 (Arabic/Persian letter variants unified, invisible characters and
@@ -84,7 +85,7 @@ from typing import Mapping
 from utils.text import normalize_fa
 
 MARKETS = ("TSE", "IFB", "IFB_BASE", "OTHER", "COMMODITY", "ENERGY", "UNKNOWN")
-CATEGORIES = ("ordinary_equity", "call_option", "put_option", "investment_fund", "debt_security",
+CATEGORIES = ("ordinary_equity", "exchange_traded_fund", "call_option", "put_option", "investment_fund", "debt_security",
               "subscription_right", "future_contract", "other_derivative", "commodity_instrument",
               "energy_instrument", "other_non_equity", "unclassified")
 DECISIONS = ("eligible", "excluded", "review")
@@ -230,14 +231,25 @@ def classify(ev: Evidence, flow_title_markets: Mapping[str, str]) -> Classificat
         return Classification(ins, market, "put_option", "excluded", "put_option",
                               f"option title {t!r} (اختیارف / اختیار فروش = put){extra}")
 
-    # 3. Fund units / NAV (corrected logic: only positive units or
-    # non-zero NAV count; nav = 0 is the ordinary-share default).
-    if (ev.etf_issued_units is not None and ev.etf_issued_units > 0) or \
-            (ev.nav is not None and ev.nav != 0):
+    # 3. Positive ETF units are a direct ETF signal. Listed ETFs on the
+    # verified TSE/IFB/Base boards can use the existing daily-price and
+    # shareholder-history pipeline; other fund products remain excluded.
+    if ev.etf_issued_units is not None and ev.etf_issued_units > 0:
+        decision = "eligible" if market in ("TSE", "IFB", "IFB_BASE") else ("review" if market == "UNKNOWN" else "excluded")
+        return Classification(ins, market, "exchange_traded_fund", decision, "exchange_traded_fund",
+                              "GetInstrumentInfo reports positive ETF issued units; "
+                              "eligible only on a verified TSE/IFB/IFB Base board")
+    # A non-zero NAV alone is a fund signal, not proof of an exchange-traded
+    # fund. NAV=0 remains the ordinary-share default.
+    if ev.nav is not None and ev.nav != 0:
         return Classification(ins, market, "investment_fund", "excluded", "investment_fund",
-                              "GetInstrumentInfo carries positive ETF units or non-zero NAV: "
-                              "a fund, not an ordinary share")
-    # 4. Explicit fund title.
+                              "GetInstrumentInfo carries non-zero NAV without positive ETF units")
+    # An explicit listed-ETF board title is sufficient on verified TSE/IFB/Base.
+    if cgrt == "بازار صندوق های قابل معامله":
+        decision = "eligible" if market in ("TSE", "IFB", "IFB_BASE") else ("review" if market == "UNKNOWN" else "excluded")
+        return Classification(ins, market, "exchange_traded_fund", decision, "exchange_traded_fund",
+                              "explicit exchange-traded-fund board title; requires verified TSE/IFB board")
+    # 4. Explicit non-ETF fund title.
     if _is_fund_title_strong(t):
         return Classification(ins, market, "investment_fund", "excluded", "investment_fund",
                               f"explicit fund title {t!r} (صندوق / ص.س / ص.ج / ص.خ)")
