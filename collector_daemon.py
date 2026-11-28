@@ -213,6 +213,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     if not DB_PATH.parent.is_dir():
         _log(f"ERROR: database directory not found: {DB_PATH.parent}")
         return 2
+    if not DB_PATH.is_file():
+        _log(f"ERROR: existing source database not found: {DB_PATH}; refusing to create a new empty database")
+        return 2
 
     for sig in (signal.SIGINT, signal.SIGTERM):
         signal.signal(sig, _handle_signal)
