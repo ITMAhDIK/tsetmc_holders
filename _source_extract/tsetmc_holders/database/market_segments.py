@@ -13,7 +13,7 @@ from typing import Iterable
 MARKET_SEGMENT_SCHEMA = """
 CREATE TABLE IF NOT EXISTS market_segment_checkpoints (
     exchange TEXT NOT NULL, dataset TEXT NOT NULL, period_key TEXT NOT NULL,
-    status TEXT NOT NULL CHECK(status IN ('running','completed','failed')),
+    status TEXT NOT NULL CHECK(status IN ('running','pending','completed','failed')),
     row_count INTEGER NOT NULL DEFAULT 0, page_count INTEGER NOT NULL DEFAULT 0,
     detail TEXT, checksum TEXT, updated_at TEXT NOT NULL, completed_at TEXT,
     PRIMARY KEY(exchange, dataset, period_key)
@@ -91,7 +91,7 @@ class MarketSegmentsRepository:
     def mark_checkpoint(self, exchange: str, dataset: str, period_key: str, status: str,
                         *, row_count: int = 0, page_count: int = 0,
                         detail: str | None = None, checksum: str | None = None) -> None:
-        if status not in ("running", "completed", "failed"):
+        if status not in ("running", "pending", "completed", "failed"):
             raise ValueError(f"invalid checkpoint status: {status}")
         now = utcnow()
         with self.conn:
@@ -107,7 +107,7 @@ class MarketSegmentsRepository:
                  detail, checksum, now, now if status == "completed" else None),
             )
 
-    def upsert_ime_records(self, trade_date: str, segment: str, rows: Iterable[dict]) -> int:
+    def upsert_ime_records(self, trade_date: str, segment: str, rows: Iterable[dict], *, replace: bool = False) -> int:
         values, now = [], utcnow()
         for row in rows:
             values.append((
@@ -122,6 +122,11 @@ class MarketSegmentsRepository:
         if not values:
             return 0
         with self.conn:
+            if replace:
+                self.conn.execute(
+                    "DELETE FROM ime_market_records WHERE trade_date=? AND segment=?",
+                    (trade_date, segment),
+                )
             self.conn.executemany(
                 """INSERT INTO ime_market_records
                    (trade_date,segment,record_key,symbol,goods_name,producer_name,supplier_name,hall,
@@ -141,7 +146,7 @@ class MarketSegmentsRepository:
             )
         return len(values)
 
-    def upsert_energy_trades(self, trade_date: str, market: str, rows: Iterable[dict]) -> int:
+    def upsert_energy_trades(self, trade_date: str, market: str, rows: Iterable[dict], *, replace: bool = False) -> int:
         values, now = [], utcnow()
         for row in rows:
             values.append((
@@ -158,6 +163,11 @@ class MarketSegmentsRepository:
         if not values:
             return 0
         with self.conn:
+            if replace:
+                self.conn.execute(
+                    "DELETE FROM energy_market_trades WHERE trade_date=? AND market=?",
+                    (trade_date, market),
+                )
             self.conn.executemany(
                 """INSERT INTO energy_market_trades
                    (trade_date,market,record_key,auction_idn,energy_symbol,instrument_name,auction_description,
