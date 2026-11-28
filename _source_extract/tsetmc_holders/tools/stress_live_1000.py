@@ -47,8 +47,10 @@ def prepare_copy(db_path: Path, symbol_count: int) -> list[str]:
         for row in repo.get_universe("eligible"):
             if not is_eligible_decision(row["market"], row["kind"], row["decision"]):
                 continue
-            if repo.get_company(row["ins_code"]) is None:
-                continue
+            # Company rows are rehydrated by the production run_equities
+            # path from verified equity_universe metadata. Do not shrink the
+            # live-test selection merely because an older source DB is missing
+            # those derived company rows.
             selected.append(row)
             if len(selected) == symbol_count:
                 break
