@@ -14,7 +14,7 @@ A. Market (``market``): where the instrument trades, from the board
 B. Instrument type (``kind`` / ``category``): what the instrument
    is, from its title, ETF signals and detailed board title
    (``cgrValCotTitle``).  Market membership never overrides type:
-   an option, fund or bond on a TSE/IFB board is still excluded.
+   an option, non-ETF fund or bond on a TSE/IFB board is still excluded.
 
 Precedence (first match wins; conservative throughout -- an
 uncertain instrument is ``review``, never silently eligible):
