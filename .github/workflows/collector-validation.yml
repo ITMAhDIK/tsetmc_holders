@@ -46,3 +46,8 @@ jobs:
       - name: Run 1,000-symbol crash/restart stress test on disposable synthetic database
         working-directory: _source_extract/tsetmc_holders
         run: python tests/stress_test_1000.py --symbols 1000 --workers 8 --worker-queue 16 --crash-after 250
+      - name: Validate the opt-in live TSETMC stress runner
+        working-directory: _source_extract/tsetmc_holders
+        run: |
+          python -m py_compile tools/stress_live_1000.py
+          python tools/stress_live_1000.py --help
