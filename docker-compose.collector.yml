@@ -6,6 +6,7 @@ services:
     container_name: tloomberg-tsetmc-collector
     environment:
       TSETMC_APP_DIR: /app
+      TZ: Asia/Tehran
       TSETMC_DATA_DIR: /data
       # Exact same absolute host path supplied to tsetmc_site as
       # MARKET_SOURCE_DB_PATH. The directory is mounted at the same path
@@ -19,6 +20,7 @@ services:
       TSETMC_EQUITY_MARKETS: /app/equity_markets.json
       TSETMC_CYCLE_INTERVAL_SECONDS: ${TSETMC_CYCLE_INTERVAL_SECONDS:-300}
       TSETMC_DISCOVERY_INTERVAL_SECONDS: ${TSETMC_DISCOVERY_INTERVAL_SECONDS:-3600}
+      TSETMC_EXCHANGE_INTERVAL_SECONDS: ${TSETMC_EXCHANGE_INTERVAL_SECONDS:-900}
       TSETMC_MIN_INTERVAL_SECONDS: ${TSETMC_MIN_INTERVAL_SECONDS:-0.3}
       TSETMC_PROXY: ${TSETMC_PROXY:-}
     volumes:
