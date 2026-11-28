@@ -23,7 +23,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: ITMAhDIK/tsetmc_site
-          ref: main
+          ref: fix/refresh-worker-wal-fingerprint
           path: _site_checkout
       - name: Set up Python
         uses: actions/setup-python@v5
