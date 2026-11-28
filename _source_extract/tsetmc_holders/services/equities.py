@@ -263,9 +263,21 @@ def run_equities(repo: Repository, cfg: Config, process_fn, log=None, limit: int
     for row in eligible:
         ins = row["ins_code"]
         company = repo.get_company(ins)
+        if company is None and row.get("info_status") == "ok" and row.get("symbol"):
+            # Discovery persists authoritative instrument metadata in
+            # equity_universe before the download phase. Older/interrupted
+            # databases can therefore contain a verified eligible universe
+            # row without its corresponding companies row. Rehydrate only
+            # that missing row from the stored discovery evidence; never
+            # invent metadata or overwrite an existing company record.
+            ref = InstrumentRef(ins, row["symbol"], row.get("name"), row.get("cisin"))
+            repo.upsert_company(ref, normalize_fa(row["symbol"]), ep.instrument_info(cfg, ins))
+            company = repo.get_company(ins)
+            if company is not None:
+                log.warning("Equities: restored missing company metadata for %s from verified universe", row["symbol"])
         if company is None:
             summary["failed"].append(row["symbol"] or ins)
-            log.error("Equities: %s has no company row; skipping", row["symbol"] or ins)
+            log.error("Equities: %s has no verified company metadata; skipping", row["symbol"] or ins)
             continue
         prog = repo.get_progress(ins)
         completed = (prog and prog["status"] == "completed"
