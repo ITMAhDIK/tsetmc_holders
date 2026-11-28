@@ -71,3 +71,25 @@ def test_real_pipeline_can_run_through_central_writer(tmp_path):
     finally:
         client.close()
         writer.close()
+
+
+def test_repository_transaction_context_rolls_back_as_one_unit(tmp_path):
+    path = tmp_path / "writer.sqlite"
+    writer = CentralSQLiteWriter(lambda: sqlite3.connect(path), queue_size=8, batch_size=4,
+                                 flush_interval_s=0.001)
+    db = WriterConnection(writer)
+    try:
+        db.execute("CREATE TABLE tx (value INTEGER)")
+        try:
+            with db:
+                db.execute("INSERT INTO tx VALUES (1)")
+                db.execute("INSERT INTO tx VALUES (2)")
+                raise RuntimeError("simulate interrupted repository stage")
+        except RuntimeError:
+            pass
+        assert db.execute("SELECT COUNT(*) FROM tx").fetchone()[0] == 0
+        with db:
+            db.execute("INSERT INTO tx VALUES (3)")
+        assert db.execute("SELECT value FROM tx").fetchall()[0][0] == 3
+    finally:
+        db.close()
