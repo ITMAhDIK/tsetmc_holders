@@ -21,6 +21,8 @@ from collectors.total_shares import recover_instrument_history
 from config import PRICE_FIELDS, PROJECT_ROOT, SNAPSHOT_MODES, Config
 from database.repository import Repository
 from database.sqlite import connect, connect_readonly
+from database.writer import CentralSQLiteWriter
+from database.writer_connection import WriterConnection
 from exporters.excel import export_symbol, safe_filename
 from providers.tsetmc.client import TsetmcClient
 from services.eligibility import EligibilityGate, MappingRefusal, require_mapping
@@ -55,17 +57,14 @@ def build_parser() -> argparse.ArgumentParser:
                         "to the unrestricted universe. Only --discover-equities and the network-free "
                         "export paths run without it.")
     p.add_argument("--limit", type=int, help="with --all: only the first N instruments")
-    # Parallel download REMOVED 2026-11-11 (user request): --workers > 1
-    # used to split --all across worker processes, but concurrent writers
-    # on one SQLite database kept failing with "database is locked" (a
-    # sibling holding the write lock through a multi-thousand-row
-    # transaction outlasts the 30 s busy timeout), so downloads are
-    # sequential again.  --workers is kept only so an old command line
-    # fails with a clear message instead of a bare argparse error; 1 is
-    # the only accepted value.  The per-symbol "[i/N]" lines in the
-    # single log are the progress display.
     p.add_argument("--workers", type=int, default=1,
-                   help="accepted for compatibility; only 1 is allowed (parallel download removed 2026-11-11)")
+                   help="bounded concurrent instrument workers (default: 1; start conservatively with 2-4)")
+    p.add_argument("--worker-queue", type=int, default=8,
+                   help="maximum queued instrument jobs per worker pool (default: 8)")
+    p.add_argument("--writer-queue", type=int, default=256,
+                   help="bounded central SQLite write queue size (default: 256)")
+    p.add_argument("--writer-batch-size", type=int, default=64,
+                   help="maximum SQL operations per central-writer transaction batch (default: 64)")
     p.add_argument("--from-date", help="Jalali (1398-01-01) or Gregorian date")
     p.add_argument("--to-date")
     p.add_argument("--force-refresh", action="store_true", help="ignore cache + checkpoints")
@@ -224,17 +223,11 @@ def main(argv: list[str] | None = None) -> int:
         print("error: --update cannot be combined with --export-only", file=sys.stderr)
         return 2
 
-    # Parallel download was removed 2026-11-11 (user request): --workers
-    # > 1 is rejected here, before any logging setup, connection, or
-    # collection, so a misuse can never silently become a different mode
-    # (same placement policy as the recovery checks above).  --shard-file
-    # no longer exists as an argument, so argparse rejects it with exit 2.
-    if args.workers < 1:
-        print("error: --workers must be >= 1", file=sys.stderr)
+    if args.workers < 1 or args.worker_queue < 0 or args.writer_queue < 1 or args.writer_batch_size < 1:
+        print("error: workers/batch size/queue values are outside their allowed range", file=sys.stderr)
         return 2
-    if args.workers > 1:
-        print("error: parallel download was removed on 2026-11-11 (concurrent writers kept "
-              "locking the database); run without --workers", file=sys.stderr)
+    if args.workers > 32:
+        print("error: --workers is capped at 32 to protect TSETMC and local resources", file=sys.stderr)
         return 2
 
     # Equities mode selection (mutually exclusive with the classic modes;
@@ -461,16 +454,24 @@ def main(argv: list[str] | None = None) -> int:
                 log.error("%s", e)
                 print(f"error: {e}", file=sys.stderr)
                 return 1
-            log.info("Starting (equities download; limit=%s)", args.limit)
+            # Replace the bootstrap connection with one connection owned by the writer thread.
+            conn.close()
+            writer = CentralSQLiteWriter(lambda: connect(cfg.db_path),
+                                         queue_size=args.writer_queue,
+                                         batch_size=args.writer_batch_size)
+            repo = Repository(WriterConnection(writer))
+            log.info("Starting (equities download; limit=%s; workers=%d)", args.limit, args.workers)
             client = TsetmcClient(cfg, repo)
             pipeline = Pipeline(cfg, repo, client, gate=EligibilityGate(repo, client, cfg, mapping))
             try:
-                summary = run_equities(repo, cfg, pipeline.process, log, args.limit)
+                summary = run_equities(repo, cfg, pipeline.process, log, args.limit,
+                                       workers=args.workers, max_queue=args.worker_queue)
             except KeyboardInterrupt:
                 log.warning("Interrupted - progress is checkpointed; re-run the same command to resume")
                 return 130
             finally:
                 client.close()
+                writer.close()
             log.info("Equities: eligible=%d downloaded=%d skipped=%d failed=%d exported=%d export_failed=%d "
                      "remaining_download=%d remaining_export=%d",
                      summary["eligible"], summary["downloaded"], summary["skipped"], len(summary["failed"]),
@@ -496,8 +497,10 @@ def main(argv: list[str] | None = None) -> int:
         log.error("%s", e)
         print(f"error: {e}", file=sys.stderr)
         return 1
-    conn = connect(cfg.db_path)
-    repo = Repository(conn)
+    writer = CentralSQLiteWriter(lambda: connect(cfg.db_path),
+                                 queue_size=args.writer_queue,
+                                 batch_size=args.writer_batch_size)
+    repo = Repository(WriterConnection(writer))
 
     client = TsetmcClient(cfg, repo)
     pipeline = Pipeline(cfg, repo, client, gate=EligibilityGate(repo, client, cfg, mapping))
@@ -512,10 +515,9 @@ def main(argv: list[str] | None = None) -> int:
             # Gate-skipped results never reach the callback (see
             # Pipeline.process_all), so a refused instrument gains no
             # workbook from a rerun.
-            # Sequential --all (parallel download was removed 2026-11-11):
-            # the per-symbol "[i/N]" lines in the single log are the
-            # progress display.
-            results = pipeline.process_all(args.limit, on_complete=lambda r: export_result(repo, cfg, log, r))
+            results = pipeline.process_all(args.limit,
+                                           on_complete=lambda r: export_result(repo, cfg, log, r),
+                                           workers=args.workers, max_queue=args.worker_queue)
         else:
             result = pipeline.process(args.symbol)
             if result.gate_skipped:
@@ -535,6 +537,7 @@ def main(argv: list[str] | None = None) -> int:
         return 130
     finally:
         client.close()
+        writer.close()
     done = sum(1 for r in results if r.status == "completed")
     skipped = sum(1 for r in results if r.status == "skipped")
     log.info("Finished: %d completed, %d skipped, %d failed", done, skipped, failed)
