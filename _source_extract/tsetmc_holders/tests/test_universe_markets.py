@@ -1,19 +1,62 @@
+from decimal import Decimal
+
+from services.eligibility import is_eligible_decision
 from services.universe import Evidence, classify
 
 
-def test_flow_six_is_kept_as_commodity_market_not_generic_other():
-    result = classify(Evidence(ins_code="1", symbol="گندم", name="گندم", mw_flow=6), {})
-    assert (result.market, result.kind, result.decision) == (
+def test_flow_six_is_energy_and_flow_seven_is_commodity():
+    energy = classify(Evidence(ins_code="1", symbol="برق", name="برق", mw_flow=6), {})
+    commodity = classify(Evidence(ins_code="2", symbol="گندم", name="گندم", mw_flow=7), {})
+    assert (energy.market, energy.kind, energy.decision) == ("ENERGY", "energy_instrument", "excluded")
+    assert (commodity.market, commodity.kind, commodity.decision) == (
         "COMMODITY", "commodity_instrument", "excluded")
 
 
-def test_flow_seven_is_kept_as_energy_market_not_generic_other():
-    result = classify(Evidence(ins_code="2", symbol="برق", name="برق", mw_flow=7), {})
-    assert (result.market, result.kind, result.decision) == (
-        "ENERGY", "energy_instrument", "excluded")
+def test_flow_eighteen_is_funds_and_flow_nineteen_is_professional():
+    fund = classify(Evidence(ins_code="3", symbol="صندوق", name="صندوق", mw_flow=18), {})
+    professional = classify(Evidence(ins_code="4", symbol="نماد", name="شرکت عادی", mw_flow=19), {})
+    assert (fund.market, fund.kind, fund.decision) == ("FUNDS", "investment_fund", "excluded")
+    assert (professional.market, professional.decision) == ("PROFESSIONAL", "review")
 
 
-def test_ordinary_equity_gate_does_not_expand_to_commodity_or_energy():
-    commodity = classify(Evidence(ins_code="3", symbol="نماد", name="شرکت عادی", mw_flow=6), {})
-    energy = classify(Evidence(ins_code="4", symbol="نماد۲", name="شرکت عادی", mw_flow=7), {})
+def test_flow_eighteen_etf_requires_positive_units():
+    etf = classify(Evidence(ins_code="5", symbol="ETF", name="ETF", mw_flow=18,
+                            etf_issued_units=1_000_000, nav=Decimal("1000")), {})
+    fund = classify(Evidence(ins_code="6", symbol="FUND", name="صندوق عادی",
+                             mw_flow=18, nav=Decimal("1000")), {})
+    assert (etf.market, etf.kind, etf.decision) == ("FUNDS", "exchange_traded_fund", "eligible")
+    assert fund.decision == "excluded"
+    assert is_eligible_decision(etf.market, etf.kind, etf.decision)
+    assert not is_eligible_decision(fund.market, fund.kind, fund.decision)
+
+
+def test_ifb_f1_and_f2_are_eligible_but_f3_is_review():
+    for code in ("F1", "F2"):
+        result = classify(Evidence(ins_code=code, symbol="نماد", name="شرکت عادی",
+                                   mw_flow=2, cgr_val_cot=code), {})
+        assert (result.market, result.kind, result.decision) == ("IFB", "ordinary_equity", "eligible")
+    result = classify(Evidence(ins_code="F3", symbol="نماد", name="شرکت عادی",
+                               mw_flow=2, cgr_val_cot="F3"), {})
+    assert (result.market, result.decision) == ("IFB", "review")
+
+
+def test_ifb_sme_and_novafarin_titles_are_eligible():
+    for title in ("بازار شرکت های کوچک و متوسط", "بازار نوآفرین"):
+        result = classify(Evidence(ins_code=title, symbol="نماد", name="شرکت عادی",
+                                   mw_flow=2, cgr_val_cot_title=title), {})
+        assert (result.market, result.decision) == ("IFB", "eligible")
+
+
+def test_ifb_agreement_third_and_new_financial_instruments_are_review():
+    for title in ("بازار توافقی", "بازار ابزارهای نوین مالی", "بازار سوم فرابورس"):
+        result = classify(Evidence(ins_code=title, symbol="نماد", name="شرکت عادی",
+                                   mw_flow=2, cgr_val_cot_title=title), {})
+        assert (result.market, result.decision) == ("IFB", "review")
+
+
+def test_commodity_and_energy_never_pass_ordinary_equity_gate():
+    commodity = classify(Evidence(ins_code="8", symbol="نماد", name="شرکت عادی", mw_flow=7), {})
+    energy = classify(Evidence(ins_code="9", symbol="نماد۲", name="شرکت عادی", mw_flow=6), {})
     assert commodity.decision == energy.decision == "excluded"
+    assert not is_eligible_decision(commodity.market, commodity.kind, commodity.decision)
+    assert not is_eligible_decision(energy.market, energy.kind, energy.decision)
