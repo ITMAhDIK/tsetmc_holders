@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from collections import Counter
 from pathlib import Path
@@ -20,11 +21,15 @@ from collectors.pipeline import Pipeline
 from collectors.total_shares import recover_instrument_history
 from config import PRICE_FIELDS, PROJECT_ROOT, SNAPSHOT_MODES, Config
 from database.repository import Repository
+from database.market_segments import MarketSegmentsRepository
 from database.sqlite import connect, connect_readonly
 from database.writer import CentralSQLiteWriter
 from database.writer_connection import WriterConnection
 from exporters.excel import export_symbol, safe_filename
 from providers.tsetmc.client import TsetmcClient
+from providers.exchanges import ExchangeHTTPClient
+from collectors.commodity_market import CommodityMarketCollector
+from collectors.energy_market import EnergyMarketCollector
 from services.eligibility import EligibilityGate, MappingRefusal, require_mapping
 from services.equities import counts_summary, discover_equities, export_pending, run_equities
 from services.universe import load_market_mapping
@@ -50,6 +55,14 @@ def build_parser() -> argparse.ArgumentParser:
                    help="same as --download-equities; completed symbols are skipped, missing workbooks re-exported")
     g.add_argument("--export-pending", action="store_true",
                    help="no network: export completed-but-unexported eligible stocks only")
+    g.add_argument("--download-commodity-market", action="store_true",
+                   help="collect IME commodity-market daily trade statistics (main physical market + submarket)")
+    g.add_argument("--download-energy-market", action="store_true",
+                   help="collect Iran Energy Exchange physical/power trades and current offer snapshots")
+    p.add_argument("--main-market-only", action="store_true",
+                   help="with --download-commodity-market, exclude the separate IME submarket stream")
+    p.add_argument("--skip-energy-offers", action="store_true",
+                   help="with --download-energy-market, skip current auction-offer snapshots")
     p.add_argument("--equity-markets", default=None,
                    help="operator-verified board-label mapping JSON (default: <project>/equity_markets.json). "
                         "REQUIRED for --all/--symbol/--recover-history/--download-equities/--resume-equities: "
@@ -251,6 +264,68 @@ def main(argv: list[str] | None = None) -> int:
         print("error: one of --symbol, --all, --discover-equities, --download-equities, "
               "--resume-equities, --export-pending is required", file=sys.stderr)
         return 2
+
+    market_segment_modes = [args.download_commodity_market, args.download_energy_market]
+    if sum(1 for enabled in market_segment_modes if enabled) > 1:
+        print("error: choose only one exchange-market collector", file=sys.stderr)
+        return 2
+    market_segment_mode = any(market_segment_modes)
+    if args.main_market_only and not args.download_commodity_market:
+        print("error: --main-market-only requires --download-commodity-market", file=sys.stderr)
+        return 2
+    if args.skip_energy_offers and not args.download_energy_market:
+        print("error: --skip-energy-offers requires --download-energy-market", file=sys.stderr)
+        return 2
+    if market_segment_mode:
+        if args.symbol or args.all or equities_mode or args.export_only or args.recover_history:
+            print("error: exchange collectors cannot be combined with TSETMC equity modes", file=sys.stderr)
+            return 2
+        if cfg.from_date is None or cfg.to_date is None:
+            print("error: exchange collectors require both --from-date and --to-date", file=sys.stderr)
+            return 2
+        if cfg.to_date < cfg.from_date:
+            print("error: --to-date must be on or after --from-date", file=sys.stderr)
+            return 2
+
+    if market_segment_mode:
+        log = setup_logging(cfg.log_dir, logging.DEBUG if args.verbose else logging.INFO)
+        # Use the same single-writer contract as the TSETMC pipeline. All
+        # exchange rows/checkpoints are committed to the selected source DB;
+        # the site Refresh Worker continues to own only its separate Sidecar.
+        bootstrap = connect(cfg.db_path)
+        bootstrap.close()
+        writer = CentralSQLiteWriter(lambda: connect(cfg.db_path),
+                                     queue_size=args.writer_queue,
+                                     batch_size=args.writer_batch_size)
+        segment_repo = MarketSegmentsRepository(WriterConnection(writer))
+        client = ExchangeHTTPClient()
+        try:
+            if args.download_commodity_market:
+                collector = CommodityMarketCollector(segment_repo, client)
+                summary = collector.collect_range(
+                    cfg.from_date, cfg.to_date,
+                    include_submarket=not args.main_market_only,
+                    force=args.force_refresh,
+                )
+            else:
+                collector = EnergyMarketCollector(segment_repo, client)
+                summary = collector.collect_range(
+                    cfg.from_date, cfg.to_date,
+                    force=args.force_refresh,
+                    include_offers=not args.skip_energy_offers,
+                )
+            print(json.dumps(summary, ensure_ascii=False, indent=2, default=str))
+            return 1 if summary.get("failed") else 0
+        except KeyboardInterrupt:
+            log.warning("Exchange collection interrupted; completed dates are checkpointed and can resume")
+            return 130
+        except Exception as exc:
+            log.exception("Exchange collection failed: %s", exc)
+            print(f"error: exchange collection failed: {type(exc).__name__}: {exc}", file=sys.stderr)
+            return 1
+        finally:
+            client.close()
+            writer.close()
 
     if args.export_only:
         # BUG-014: export-only must never create, migrate or modify the
