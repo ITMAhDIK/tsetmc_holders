@@ -64,7 +64,7 @@ class SupervisorTests(unittest.TestCase):
             build_discovery_command=lambda: ["discover"],
             build_update_command=lambda: ["update"],
         ):
-            state = daemon.run_cycle(state={}, now=10_000, command_runner=runner)
+            state = daemon.run_cycle(state={"last_exchange_epoch": 10_000}, now=10_000, command_runner=runner)
         self.assertEqual(calls, [["discover"], ["update"]])
         self.assertEqual(state["last_discovery_epoch"], 10_000)
         self.assertEqual(state["last_update_exit_code"], 0)
@@ -80,7 +80,7 @@ class SupervisorTests(unittest.TestCase):
             build_discovery_command=lambda: ["discover"],
             build_update_command=lambda: ["update"],
         ):
-            state = daemon.run_cycle(state={"last_discovery_epoch": 0}, now=10_000,
+            state = daemon.run_cycle(state={"last_discovery_epoch": 0, "last_exchange_epoch": 10_000}, now=10_000,
                                      command_runner=runner)
         self.assertEqual(calls, [["discover"], ["update"]])
         self.assertEqual(state["last_discovery_epoch"], 0)
