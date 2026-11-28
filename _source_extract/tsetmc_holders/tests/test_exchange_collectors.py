@@ -121,7 +121,7 @@ def test_energy_trade_pagination_and_offer_snapshot_replacement(store):
         path = request.url.path
         page = int(request.url.params.get("PageNumber", "1"))
         calls.append((path, page, dict(request.url.params)))
-        if path.endswith("GetTradesStatistics"):
+        if path.endswith("GetTradesStatistics") or path.endswith("GetPowerTradesStatistics"):
             if "PhysicalMarket" in path:
                 rows = [
                     {"auctionIdn": "P-1", "energySymbol": "COPPER", "totalValueRials": "1000"},
