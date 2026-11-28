@@ -103,9 +103,11 @@ _COMMODITY_BOARD_TITLE = "بورس کالا"
 _ENERGY_BOARD_TITLE = "بورس انرژی"
 _IFB_ELIGIBLE_CGR_CODES = {"F1", "F2"}
 _TSE_ELIGIBLE_CGR_CODES = {"N1", "N2"}
-_IFB_ELIGIBLE_BOARD_TITLES = {"بازار اول فرابورس", "بازار دوم فرابورس",
-                              "بازار شرکت های کوچک و متوسط", "بازار نوآفرین"}
-_IFB_REVIEW_BOARD_MARKERS = ("بازار سوم فرابورس", "بازار توافقی", "بازار ابزارهای نوین مالی")
+_IFB_ELIGIBLE_BOARD_TITLE_KEYS = {
+    "بازاراولفرابورس", "بازاردومفرابورس",
+    "بازارشرکتهایکوچکومتوسط", "بازارنوآفرین",
+}
+_IFB_REVIEW_BOARD_MARKERS = ("بازارسومفرابورس", "بازارتوافقی", "بازارابزارهاینوینمالی")
 
 
 @dataclass(frozen=True)
@@ -227,6 +229,7 @@ def classify(ev: Evidence, flow_title_markets: Mapping[str, str]) -> Classificat
     # Board titles come from raw payloads and may use Arabic ي/ك; normalise
     # them the same way as titles before comparing with the constants.
     cgrt = normalize_fa(ev.cgr_val_cot_title)
+    cgrt_key = "".join(cgrt.replace("\u200c", " ").split())
     market, unmapped, conflict = _determine_market(ev, flow_title_markets)
 
     # 2. Options: title is primary evidence.
@@ -344,7 +347,7 @@ def classify(ev: Evidence, flow_title_markets: Mapping[str, str]) -> Classificat
         return Classification(ins, market, "unclassified", "review", "unclassified",
                               f"unverified TSE board code {board_code!r}")
     if market == "IFB":
-        if any(marker in cgrt for marker in _IFB_REVIEW_BOARD_MARKERS):
+        if any(marker in cgrt_key for marker in _IFB_REVIEW_BOARD_MARKERS):
             return Classification(ins, market, "unclassified", "review", "unclassified",
                                   f"IFB board title {ev.cgr_val_cot_title!r} is not a confirmed share-listing market")
         # cgrValCot codes F1/F2 identify the conventional first/second IFB
@@ -352,7 +355,7 @@ def classify(ev: Evidence, flow_title_markets: Mapping[str, str]) -> Classificat
         # their explicit board title is stronger evidence than that legacy
         # short-code set. Conversely unknown codes without a permitted title
         # remain in review (never silently broaden flow=2).
-        if cgrt in _IFB_ELIGIBLE_BOARD_TITLES:
+        if cgrt_key in _IFB_ELIGIBLE_BOARD_TITLE_KEYS:
             pass
         elif board_code in _IFB_ELIGIBLE_CGR_CODES:
             pass
