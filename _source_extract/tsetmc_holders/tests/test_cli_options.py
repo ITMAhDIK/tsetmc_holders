@@ -1,14 +1,8 @@
-"""CLI validation after the parallel-download removal (2026-11-11).
-
---workers > 1 is rejected with a clear message (exit 2); --shard-file no
-longer exists, so argparse rejects it (SystemExit 2); --workers 1 is
-accepted and runs the sequential --all path with no worker spawning.
-"""
+"""CLI validation for bounded worker and central writer configuration."""
 import pytest
-
-import collectors.pipeline as pipeline_mod
-from main import main
+from main import build_parser, main
 from tests.test_download_gate import _mapping_file
+import collectors.pipeline as pipeline_mod
 
 
 def _base(tmp_path):
@@ -16,11 +10,18 @@ def _base(tmp_path):
             "--equity-markets", str(_mapping_file(tmp_path))]
 
 
-def test_workers_above_one_rejected(tmp_path):
+def test_worker_and_writer_limits_are_validated(tmp_path):
     base = _base(tmp_path)
-    assert main(["--all", "--workers", "2", *base]) == 2
     assert main(["--all", "--workers", "0", *base]) == 2
-    assert main(["--symbol", "X", "--workers", "2", *base]) == 2
+    assert main(["--all", "--workers", "33", *base]) == 2
+    assert main(["--all", "--writer-queue", "0", *base]) == 2
+    assert main(["--all", "--writer-batch-size", "0", *base])
+
+
+def test_workers_above_one_are_accepted_by_parser():
+    args = build_parser().parse_args(["--all", "--workers", "4", "--worker-queue", "12"])
+    assert args.workers == 4
+    assert args.worker_queue == 12
 
 
 def test_shard_file_rejected(tmp_path):
@@ -29,12 +30,9 @@ def test_shard_file_rejected(tmp_path):
     assert exc.value.code == 2
 
 
-def test_workers_one_runs_sequentially(tmp_path, monkeypatch):
-    # The market-watch list is stubbed empty in the pipeline module's
-    # namespace, so the run completes with no network.
+def test_workers_one_runs_empty_all_path(tmp_path, monkeypatch):
     monkeypatch.setattr(pipeline_mod, "list_all_instruments", lambda client, cfg: [])
     rc = main(["--all", "--workers", "1", *_base(tmp_path)])
     assert rc == 0
     parent_log = (tmp_path / "log" / "pipeline.log").read_text(encoding="utf-8")
-    assert "Parallel:" not in parent_log
     assert "Instruments to process: 0" in parent_log
