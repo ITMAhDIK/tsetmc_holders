@@ -260,10 +260,6 @@ def main(argv: list[str] | None = None) -> int:
     if args.export_only and not args.symbol:
         print("error: --export-only requires --symbol", file=sys.stderr)
         return 2
-    if not (args.symbol or args.all or equities_mode or args.export_only or args.recover_history):
-        print("error: one of --symbol, --all, --discover-equities, --download-equities, "
-              "--resume-equities, --export-pending is required", file=sys.stderr)
-        return 2
 
     market_segment_modes = [args.download_commodity_market, args.download_energy_market]
     if sum(1 for enabled in market_segment_modes if enabled) > 1:
@@ -276,6 +272,13 @@ def main(argv: list[str] | None = None) -> int:
     if args.skip_energy_offers and not args.download_energy_market:
         print("error: --skip-energy-offers requires --download-energy-market", file=sys.stderr)
         return 2
+
+    if not (args.symbol or args.all or equities_mode or args.export_only
+            or args.recover_history or market_segment_mode):
+        print("error: select a TSETMC mode or --download-commodity-market / --download-energy-market",
+              file=sys.stderr)
+        return 2
+
     if market_segment_mode:
         if args.symbol or args.all or equities_mode or args.export_only or args.recover_history:
             print("error: exchange collectors cannot be combined with TSETMC equity modes", file=sys.stderr)
