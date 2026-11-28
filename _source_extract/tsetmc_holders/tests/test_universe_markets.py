@@ -30,14 +30,14 @@ def test_flow_eighteen_etf_requires_positive_units():
     assert not is_eligible_decision(fund.market, fund.kind, fund.decision)
 
 
-def test_ifb_f1_and_f2_are_eligible_but_f3_is_review():
+def test_ifb_f1_and_f2_are_eligible_but_f3_is_excluded():
     for code in ("F1", "F2"):
         result = classify(Evidence(ins_code=code, symbol="نماد", name="شرکت عادی",
                                    mw_flow=2, cgr_val_cot=code), {})
         assert (result.market, result.kind, result.decision) == ("IFB", "ordinary_equity", "eligible")
     result = classify(Evidence(ins_code="F3", symbol="نماد", name="شرکت عادی",
                                mw_flow=2, cgr_val_cot="F3"), {})
-    assert (result.market, result.decision) == ("IFB", "review")
+    assert (result.market, result.kind, result.decision) == ("IFB", "other_non_equity", "excluded")
 
 
 def test_ifb_sme_and_novafarin_titles_are_eligible():
