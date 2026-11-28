@@ -39,7 +39,7 @@ def test_count_completed_reads_only_the_selected_live_stress_symbols(tmp_path):
 
     assert count_completed(db_path) == (1, 1)
 
-def test_prepare_copy_selects_verified_universe_even_when_company_rows_are_missing(tmp_path):
+def test_prepare_copy_rehydrates_missing_company_rows_from_verified_universe(tmp_path):
     from tools.stress_live_1000 import prepare_copy
     from database.sqlite import connect
 
@@ -75,6 +75,10 @@ def test_prepare_copy_selects_verified_universe_even_when_company_rows_are_missi
     conn = connect(db_path)
     try:
         assert conn.execute("SELECT COUNT(*) FROM _stress_live_keep").fetchone()[0] == 2
-        assert conn.execute("SELECT COUNT(*) FROM companies").fetchone()[0] == 0
+        assert conn.execute("SELECT COUNT(*) FROM companies").fetchone()[0] == 2
+        assert conn.execute(
+            "SELECT symbol FROM companies WHERE ins_code=?",
+            ("12345678901234560",),
+        ).fetchone()[0] == "TEST0"
     finally:
         conn.close()
