@@ -327,6 +327,20 @@ def test_current_energy_trade_day_and_offer_snapshots_are_retried(store):
     assert repo.checkpoint("energy", "offers_power", today.isoformat())["status"] == "running"
 
 
+def test_market_segment_checkpoint_accepts_pending_and_never_marks_it_completed(store):
+    _, repo = store
+    key = "2026-11-28"
+    repo.mark_checkpoint("energy", "offers_physical", key, "running")
+    repo.mark_checkpoint(
+        "energy", "offers_physical", key, "pending",
+        detail="current_offer_snapshot_provisional",
+    )
+    checkpoint = repo.checkpoint("energy", "offers_physical", key)
+    assert checkpoint["status"] == "pending"
+    assert checkpoint["completed_at"] is None
+    assert not repo.checkpoint_done("energy", "offers_physical", key)
+
+
 def test_nonempty_daily_exchange_snapshot_replaces_stale_records_but_empty_does_not(store):
     conn, repo = store
     first = [{"record_key": "A", "symbol": "COPPER", "raw": {"id": "A"}},
