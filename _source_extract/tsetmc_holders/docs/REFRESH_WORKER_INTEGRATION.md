@@ -11,18 +11,33 @@ normal test dependencies, then set the site checkout path before running:
 
 ```powershell
 $env:TLOOMBERG_SITE_REPO = "D:\tsetmc_site"
-python -m pytest -q tests/test_site_refresh_worker_integration.py
+python -m pytest -q tests/test_site_refresh_worker_integration.py -vv
 ```
 
-The test creates a disposable database using the collector's current schema,
-seeds one company and one `company_daily` row, invokes the actual site
-`site_api.refresh_worker` in one-shot mode, and verifies that the Sidecar's
-`site_watch` projection contains the new symbol. It also checks source
-integrity and confirms that a read-only connection cannot write to the source.
+The test creates a disposable source database with the collector's real
+schema and repository code, then invokes the actual site
+`site_api.refresh_worker` in one-shot mode. It verifies the end-to-end path:
 
-This test is skipped when `TLOOMBERG_SITE_REPO` is not set. It does not touch a
-production database and is not a substitute for a production refresh-duration
-or large-database load test.
+1. A collector-style company and `company_daily` commit is materialised into
+   the Sidecar's `site_watch` table.
+2. The site's public `market_watch` service returns the projected symbol.
+3. An unchanged source fingerprint causes the worker to skip a needless rebuild.
+4. A second commit is sent through the collector's production
+   `CentralSQLiteWriter` / `WriterConnection` while WAL auto-checkpointing is
+   disabled. The source main file's size and nanosecond mtime remain unchanged,
+   but the WAL changes.
+5. The actual site worker detects the WAL-only commit, rebuilds the Sidecar,
+   updates `db_fingerprint`, and the site's `market_watch` API returns the new
+   symbol.
+6. A read-only source connection sees both committed rows, reports
+   `PRAGMA integrity_check = ok`, and rejects writes.
+
+All SQLite files and worker locks are created under pytest's disposable
+`tmp_path`; the test does not open or modify the production source DB.
+
+This test is skipped when `TLOOMBERG_SITE_REPO` is not set. It is not a
+substitute for measuring a production-sized refresh or validating production
+mount permissions and refresh duration.
 
 ## Production contract
 
@@ -32,3 +47,15 @@ or large-database load test.
 - The collector must never write to `/var/lib/tloomberg/site_data.sqlite`.
 - After collector updates, the worker's configured refresh interval (10 minutes
   by default) determines when the new source fingerprint is projected.
+
+
+## Full-project CI coverage
+
+The Collector validation workflow checks out the Refresh Worker fix branch of
+`ITMAhDIK/tsetmc_site`, runs the complete Collector test suite (including this
+cross-repository integration test), and runs the complete Site regression
+suite separately. It also runs the supervisor tests and the synthetic
+1,000-symbol crash/restart test. A green workflow therefore verifies both
+repositories' automated suites against the checked-out worker branch; it does
+not claim that the production-sized source database or production network was
+tested.
