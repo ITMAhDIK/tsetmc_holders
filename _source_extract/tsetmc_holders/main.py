@@ -43,7 +43,7 @@ def build_parser() -> argparse.ArgumentParser:
     # universe with immediate per-stock export; export-pending retries
     # failed exports with no network.  See services/equities.py.
     g.add_argument("--discover-equities", action="store_true",
-                   help="classify the market-watch universe (TSE/IFB equities vs excluded/review) and store it")
+                   help="classify the market-watch universe (TSE/IFB shares and verified ETFs vs excluded/review) and store it")
     g.add_argument("--download-equities", action="store_true",
                    help="download the stored eligible universe, exporting each stock immediately on completion")
     g.add_argument("--resume-equities", action="store_true",
@@ -521,10 +521,10 @@ def main(argv: list[str] | None = None) -> int:
         else:
             result = pipeline.process(args.symbol)
             if result.gate_skipped:
-                log.error("refused: %s is %s (market %s), not an eligible ordinary equity; "
+                log.error("refused: %s is %s (market %s), not an eligible listed equity/ETF; "
                           "no data requested", result.symbol, result.gate_category, result.gate_market)
                 print(f"error: refused: {result.symbol} is {result.gate_category} "
-                      f"(market {result.gate_market}), not an eligible ordinary equity; "
+                      f"(market {result.gate_market}), not an eligible listed equity/ETF; "
                       f"no data requested: {result.gate_reason}", file=sys.stderr)
                 return 1
             export_result(repo, cfg, log, result)
