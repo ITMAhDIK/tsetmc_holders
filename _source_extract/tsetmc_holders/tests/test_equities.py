@@ -275,7 +275,7 @@ def test_commodity_and_other_non_equity():
                      flow_title="BOARD_IFB", mw_flow=2), MAPPING)
     assert (c.decision, c.category) == ("excluded", "other_non_equity")
     c = classify(_ev("11", "گواهي ظرفيت", name="گواهي ظرفيت نقدي", mw_flow=6), MAPPING)
-    assert (c.decision, c.category) == ("excluded", "other_non_equity")
+    assert (c.decision, c.category) == ("excluded", "energy_instrument")
 
 
 def test_mapping_loader_missing_bad_and_wrong_value(tmp_path):
