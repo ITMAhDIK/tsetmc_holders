@@ -41,9 +41,9 @@ def test_ifb_f1_and_f2_are_eligible_but_f3_is_review():
 
 
 def test_ifb_sme_and_novafarin_titles_are_eligible():
-    for title in ("بازار شرکت های کوچک و متوسط", "بازار نوآفرین"):
+    for title, code in (("بازار شرکت های کوچک و متوسط", "P1"), ("بازار نوآفرین", "X1")):
         result = classify(Evidence(ins_code=title, symbol="نماد", name="شرکت عادی",
-                                   mw_flow=2, cgr_val_cot_title=title), {})
+                                   mw_flow=2, cgr_val_cot=code, cgr_val_cot_title=title), {})
         assert (result.market, result.decision) == ("IFB", "eligible")
 
 
