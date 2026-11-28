@@ -140,16 +140,23 @@ def test_energy_trade_pagination_and_offer_snapshot_replacement(store):
                                    "hasNext": has_next}],
             })
         if path.endswith("GetPhysicalMarketOffersAuction"):
-            rows = [{"auctionIdn": "O-P", "instrumentDisplayName": "Copper cathode",
-                     "auctionVolume": "50", "basePrice": "120"}]
+            rows, has_next = [{
+                "auctionIdn": "O-P", "instrumentDisplayName": "Copper cathode",
+                "auctionVolume": "50", "basePrice": "120"
+            }], False
         elif path.endswith("GetPowerMarketAuctionAnnouncements"):
-            rows = [{"auctionIdn": "O-W", "instrumentDisplayName": "Power",
-                     "auctionVolume": "100", "basePrice": "80"}]
+            # This endpoint is a 9k+ row archive, newest first. The collector
+            # must save the newest page as the current offers snapshot only.
+            rows, has_next = [{
+                "auctionIdn": "O-W", "instrumentDisplayName": "Power",
+                "auctionVolume": "100", "basePrice": "80"
+            }], True
         else:
             raise AssertionError(path)
         return httpx.Response(200, json={
             "isSuccess": True, "results": rows,
-            "pagedMetaData": [{"totalCount": len(rows), "hasNext": False}],
+            "pagedMetaData": [{"totalCount": 9626 if has_next else len(rows),
+                               "hasNext": has_next}],
         })
 
     with ExchangeHTTPClient(transport=httpx.MockTransport(response), max_retries=0) as client:
@@ -166,6 +173,8 @@ def test_energy_trade_pagination_and_offer_snapshot_replacement(store):
     assert conn.execute("SELECT COUNT(*) FROM energy_market_trades WHERE market='physical'").fetchone()[0] == 3
     assert conn.execute("SELECT COUNT(*) FROM energy_market_trades WHERE market='power'").fetchone()[0] == 1
     assert conn.execute("SELECT COUNT(*) FROM energy_market_offers").fetchone()[0] == 2
+    power_offer_calls = [x for x in calls if x[0].endswith("GetPowerMarketAuctionAnnouncements")]
+    assert len(power_offer_calls) == 1 and power_offer_calls[0][1] == 1
     physical_call = next(x for x in calls if x[0].endswith("PhysicalMarket/GetTradesStatistics"))
     assert physical_call[2]["FromDate"] == "1404/01/01"
     assert physical_call[2]["ToDate"] == "1404/01/01"
