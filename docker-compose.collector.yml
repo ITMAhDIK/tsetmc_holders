@@ -1,0 +1,39 @@
+services:
+  tsetmc-collector:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: tloomberg-tsetmc-collector
+    environment:
+      TSETMC_APP_DIR: /app
+      TSETMC_DATA_DIR: /data
+      TSETMC_DB_PATH: /data/market.sqlite
+      TSETMC_OUTPUT_DIR: /data/output
+      TSETMC_LOG_DIR: /data/logs
+      TSETMC_STATE_PATH: /data/state/collector-state.json
+      TSETMC_LOCK_PATH: /data/state/collector.lock
+      TSETMC_EQUITY_MARKETS: /app/equity_markets.json
+      TSETMC_CYCLE_INTERVAL_SECONDS: ${TSETMC_CYCLE_INTERVAL_SECONDS:-300}
+      TSETMC_DISCOVERY_INTERVAL_SECONDS: ${TSETMC_DISCOVERY_INTERVAL_SECONDS:-3600}
+      TSETMC_MIN_INTERVAL_SECONDS: ${TSETMC_MIN_INTERVAL_SECONDS:-0.3}
+      TSETMC_PROXY: ${TSETMC_PROXY:-}
+    volumes:
+      # This MUST be the same host directory whose market.sqlite is mounted
+      # read-only by tsetmc_site as MARKET_SOURCE_DB_PATH.
+      - ${MARKET_DATA_DIR:?Set MARKET_DATA_DIR to the shared market-data directory}:/data
+    restart: unless-stopped
+    init: true
+    stop_grace_period: 2m
+    read_only: true
+    tmpfs:
+      - /tmp:size=128m,noexec,nosuid,nodev
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    pids_limit: 50
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "5"
