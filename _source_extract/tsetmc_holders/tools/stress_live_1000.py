@@ -190,7 +190,7 @@ def run_command(command: list[str], log_path: Path, *, crash_after: int | None,
         while process.poll() is None:
             if crash_after is not None:
                 try:
-                    completed, _ = count_completed(db_path, 1000)
+                    completed, _ = count_completed(db_path)
                     threshold_count = completed
                 except sqlite3.Error:
                     completed = threshold_count
