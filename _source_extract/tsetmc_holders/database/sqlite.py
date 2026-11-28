@@ -355,6 +355,9 @@ def connect(path: str | Path) -> sqlite3.Connection:
         # Equities feature state: additive tables, created on every
         # connect regardless of user_version (see ensure_equity_tables).
         ensure_equity_tables(conn)
+        # Additive, independent tables for direct IME/Energy Exchange datasets.
+        from database.market_segments import ensure_market_segment_tables
+        ensure_market_segment_tables(conn)
 
         conn.last_migration = migrate(conn, path, existing_db=existing_db, backup_path=backup_path)
         conn.commit()
