@@ -46,11 +46,12 @@ required; replace PORT with the actual local proxy port. Do not guess it.
 
 1. The source DB is opened read-only and copied with SQLite's Backup API. The
    original file is never the destination of collector writes.
-2. All changes, including clearing selected symbols' progress, transient
-   collection coverage, HTTP cache and fetch log, happen in the disposable
-   copy only. Historical observations, holdings, corporate actions and company
-   records are preserved so the real pipeline can rebuild and reconcile from
-   existing data.
+2. All changes, including clearing selected symbols' progress, HTTP cache
+   and fetch log, happen in the disposable copy only. Existing per-date
+   collection coverage is preserved so the run exercises the actual
+   incremental workload instead of re-downloading the full historical
+   snapshot set. Historical observations, holdings, corporate actions and
+   company records are preserved as well.
 3. The test requires at least the requested number of eligible instruments
    with company rows. It fails early if the copied DB does not contain 1,000.
 4. The first process is hard-killed after 250 completed symbol checkpoints.
@@ -67,8 +68,10 @@ required; replace PORT with the actual local proxy port. Do not guess it.
 The JSON result must include status=passed, 1,000 completed checkpoints,
 integrity_after_crash_pass=ok, integrity_after_resume=ok, and a successful
 resume process. Review network_metrics: there should be real non-cache fetches.
-A run that fails to reach the configured crash threshold does not count as
-crash/recovery verification.
+The runner also requires at least one successful non-cache network fetch for
+each selected symbol. A run that fails to reach the configured crash threshold
+or relies only on cached responses does not count as live crash/recovery
+verification.
 
 ## Site Refresh Worker integration
 
