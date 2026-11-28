@@ -67,7 +67,8 @@ def test_ime_main_and_submarket_are_stored_as_distinct_resumable_streams(store):
         second = collector.collect_day(date(2025, 3, 21), include_submarket=True)
 
     assert first == {
-        "date": "2025-03-21", "main_rows": 1, "submarket_rows": 1, "skipped": 0
+        "date": "2025-03-21", "main_rows": 1, "submarket_rows": 1,
+        "skipped": 0, "pending": 0
     }
     assert second["skipped"] == 2
     assert len(requests) == 2
@@ -168,7 +169,8 @@ def test_energy_trade_pagination_and_offer_snapshot_replacement(store):
     assert result["power_rows"] == 1
     assert result["pages"] == 3
     assert offers == {
-        "snapshot_date": "2025-03-21", "physical_offers": 1, "power_offers": 1, "skipped": 0
+        "snapshot_date": "2025-03-21", "physical_offers": 1,
+        "power_offers": 1, "skipped": 0, "pending": 0
     }
     assert conn.execute("SELECT COUNT(*) FROM energy_market_trades WHERE market='physical'").fetchone()[0] == 3
     assert conn.execute("SELECT COUNT(*) FROM energy_market_trades WHERE market='power'").fetchone()[0] == 1
@@ -268,3 +270,84 @@ def test_exchange_collectors_persist_via_the_central_sqlite_writer(tmp_path):
         assert tuple(energy) == ("76543", "POWER", "1000000")
     finally:
         writer_connection.close()
+
+
+def test_current_ime_day_remains_provisional_and_is_retried(store):
+    _, repo = store
+    calls = []
+
+    def handler(request):
+        calls.append(json.loads(request.content.decode("utf-8")))
+        return httpx.Response(200, json={"d": "[]"})
+
+    today = date.today()
+    with ExchangeHTTPClient(transport=httpx.MockTransport(handler), max_retries=0) as client:
+        collector = CommodityMarketCollector(repo, client)
+        first = collector.collect_day(today, include_submarket=True)
+        main_checkpoint = repo.checkpoint("ime", "trades_main", today.isoformat())
+        sub_checkpoint = repo.checkpoint("ime", "trades_submarket", today.isoformat())
+        second = collector.collect_day(today, include_submarket=True)
+
+    assert first["pending"] == 2
+    assert second["pending"] == 2 and second["skipped"] == 0
+    assert len(calls) == 4
+    assert main_checkpoint["status"] == sub_checkpoint["status"] == "running"
+    assert "current_day_provisional" in main_checkpoint["detail"]
+    assert not repo.checkpoint_done("ime", "trades_main", today.isoformat())
+
+
+def test_current_energy_trade_day_and_offer_snapshots_are_retried(store):
+    _, repo = store
+    calls = []
+
+    def handler(request):
+        calls.append(request.url.path)
+        return httpx.Response(200, json={
+            "isSuccess": True,
+            "results": [],
+            "pagedMetaData": [{"totalCount": 0, "hasNext": False}],
+        })
+
+    today = date.today()
+    with ExchangeHTTPClient(transport=httpx.MockTransport(handler), max_retries=0) as client:
+        collector = EnergyMarketCollector(repo, client)
+        trades1 = collector.collect_trade_day(today)
+        trades2 = collector.collect_trade_day(today)
+        offers1 = collector.collect_offers(today)
+        offers2 = collector.collect_offers(today)
+
+    assert trades1["pending"] == trades2["pending"] == 2
+    assert trades2["skipped"] == 0
+    assert offers1["pending"] == offers2["pending"] == 2
+    assert offers2["skipped"] == 0
+    assert len(calls) == 8  # physical + power trades and physical + power offers, twice
+    assert repo.checkpoint("energy", "trades_physical", today.isoformat())["status"] == "running"
+    assert repo.checkpoint("energy", "trades_power", today.isoformat())["status"] == "running"
+    assert repo.checkpoint("energy", "offers_physical", today.isoformat())["status"] == "running"
+    assert repo.checkpoint("energy", "offers_power", today.isoformat())["status"] == "running"
+
+
+def test_nonempty_daily_exchange_snapshot_replaces_stale_records_but_empty_does_not(store):
+    conn, repo = store
+    first = [{"record_key": "A", "symbol": "COPPER", "raw": {"id": "A"}},
+             {"record_key": "B", "symbol": "STEEL", "raw": {"id": "B"}}]
+    second = [{"record_key": "A", "symbol": "COPPER", "raw": {"id": "A2"}}]
+    assert repo.upsert_ime_records("2025-03-21", "main", first, replace=True) == 2
+    # Empty provider snapshots do not delete the last known non-empty data.
+    assert repo.upsert_ime_records("2025-03-21", "main", [], replace=True) == 0
+    assert repo.upsert_ime_records("2025-03-21", "main", second, replace=True) == 1
+    assert conn.execute(
+        "SELECT record_key,raw_json FROM ime_market_records ORDER BY record_key"
+    ).fetchall()[0]["record_key"] == "A"
+    assert json.loads(conn.execute(
+        "SELECT raw_json FROM ime_market_records WHERE record_key='A'"
+    ).fetchone()[0])["id"] == "A2"
+
+    energy_first = [{"record_key": "E1", "auctionIdn": "E1", "raw": {"id": "E1"}},
+                    {"record_key": "E2", "auctionIdn": "E2", "raw": {"id": "E2"}}]
+    energy_second = [{"record_key": "E1", "auctionIdn": "E1", "raw": {"id": "E1-updated"}}]
+    assert repo.upsert_energy_trades("2025-03-21", "physical", energy_first, replace=True) == 2
+    assert repo.upsert_energy_trades("2025-03-21", "physical", energy_second, replace=True) == 1
+    assert conn.execute(
+        "SELECT COUNT(*) FROM energy_market_trades WHERE trade_date='2025-03-21' AND market='physical'"
+    ).fetchone()[0] == 1
