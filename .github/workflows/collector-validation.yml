@@ -1,5 +1,9 @@
 name: collector-validation
 
+# The Site repository runs its complete PostgreSQL-backed suite in its own PR CI.
+# This workflow runs the focused Refresh Worker regression plus the live
+# Collector-to-Worker disposable-database integration contract.
+
 on:
   push:
     branches: [feat/always-on-incremental-collector]
