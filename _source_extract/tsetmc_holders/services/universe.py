@@ -106,8 +106,14 @@ _TSE_ELIGIBLE_CGR_CODES = {"N1", "N2"}
 _IFB_ELIGIBLE_BOARD_TITLE_KEYS = {
     "بازاراولفرابورس", "بازاردومفرابورس",
     "بازارشرکتهایکوچکومتوسط", "بازارنوآفرین",
+    # 2026 transfer notices confirm ordinary listed companies can move
+    # from the Base Market into the Agreement Market.
+    "بازارتوافقی",
 }
-_IFB_REVIEW_BOARD_MARKERS = ("بازارسومفرابورس", "بازارتوافقی", "بازارابزارهاینوینمالی")
+_IFB_NON_SHARE_BOARD_TITLE_KEYS = {
+    "بازارسومفرابورس",       # one-off issuance/placement board
+    "بازارابزارهاینوینمالی",  # bonds, sukuk and other financial instruments
+}
 
 
 @dataclass(frozen=True)
@@ -347,14 +353,17 @@ def classify(ev: Evidence, flow_title_markets: Mapping[str, str]) -> Classificat
         return Classification(ins, market, "unclassified", "review", "unclassified",
                               f"unverified TSE board code {board_code!r}")
     if market == "IFB":
-        if any(marker in cgrt_key for marker in _IFB_REVIEW_BOARD_MARKERS):
-            return Classification(ins, market, "unclassified", "review", "unclassified",
-                                  f"IFB board title {ev.cgr_val_cot_title!r} is not a confirmed share-listing market")
-        # cgrValCot codes F1/F2 identify the conventional first/second IFB
-        # boards. Newer Novafarin/SME share boards may expose other codes;
-        # their explicit board title is stronger evidence than that legacy
-        # short-code set. Conversely unknown codes without a permitted title
-        # remain in review (never silently broaden flow=2).
+        # These IFB sections do not form a continuous ordinary-share listing
+        # universe. Third-market issuance and the new financial-instruments
+        # market are explicitly excluded, rather than mixed into the stock
+        # collector or silently treated as ordinary shares.
+        if cgrt_key in _IFB_NON_SHARE_BOARD_TITLE_KEYS or board_code == "F3":
+            return Classification(ins, market, "other_non_equity", "excluded", "other_non_equity",
+                                  f"IFB non-continuous/non-share board {ev.cgr_val_cot_title or board_code!r}")
+        # cgrValCot F1/F2 identify first/second IFB. Newer SME/Novafarin
+        # share boards and the Agreement Market may expose different short
+        # codes; their explicit cgrValCotTitle is the verified evidence.
+        # Unknown codes/titles remain review (fail-closed).
         if cgrt_key in _IFB_ELIGIBLE_BOARD_TITLE_KEYS:
             pass
         elif board_code in _IFB_ELIGIBLE_CGR_CODES:
