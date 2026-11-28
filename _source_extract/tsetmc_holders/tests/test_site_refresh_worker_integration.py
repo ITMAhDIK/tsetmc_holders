@@ -92,6 +92,10 @@ def test_real_site_refresh_worker_refreshes_collector_wal_writes_and_serves_api(
             first_fingerprint = sidecar.execute(
                 "SELECT value FROM site_meta WHERE key='db_fingerprint'"
             ).fetchone()[0]
+            # The worker may close SQLite's final read connection and cause an
+            # empty/header-only WAL to disappear. SiteApi canonicalizes that
+            # state to wal:empty, so the persisted and post-run fingerprints
+            # must still match.
             assert first_fingerprint == api._source_fingerprint()
             assert sidecar.execute(
                 "SELECT value FROM site_meta WHERE key='last_refresh'"

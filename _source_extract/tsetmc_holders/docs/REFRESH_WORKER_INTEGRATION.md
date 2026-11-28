@@ -21,15 +21,17 @@ schema and repository code, then invokes the actual site
 1. A collector-style company and `company_daily` commit is materialised into
    the Sidecar's `site_watch` table.
 2. The site's public `market_watch` service returns the projected symbol.
-3. An unchanged source fingerprint causes the worker to skip a needless rebuild.
-4. A second commit is sent through the collector's production
+3. Missing, zero-byte and header-only WAL states share a canonical fingerprint;
+   the worker must not refresh just because SQLite removes an empty WAL on close.
+4. An unchanged source fingerprint causes the worker to skip a needless rebuild.
+5. A second commit is sent through the collector's production
    `CentralSQLiteWriter` / `WriterConnection` while WAL auto-checkpointing is
    disabled. The source main file's size and nanosecond mtime remain unchanged,
    but the WAL changes.
-5. The actual site worker detects the WAL-only commit, rebuilds the Sidecar,
+6. The actual site worker detects the WAL-only commit, rebuilds the Sidecar,
    updates `db_fingerprint`, and the site's `market_watch` API returns the new
    symbol.
-6. A read-only source connection sees both committed rows, reports
+7. A read-only source connection sees both committed rows, reports
    `PRAGMA integrity_check = ok`, and rejects writes.
 
 All SQLite files and worker locks are created under pytest's disposable
