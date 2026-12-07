@@ -92,7 +92,7 @@ def test_codal_collector_walks_all_reported_pages_and_persists_each_notice(env):
     requested_pages = []
     def fake_get(url, **kwargs):
         import re
-        page = int(re.search(r"PageNumber=(\\d+)", url).group(1))
+        page = int(re.search(r"PageNumber=(\d+)", url).group(1))
         requested_pages.append(page)
         payload = {
             "Page": 2,
