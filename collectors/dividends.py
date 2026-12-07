@@ -72,6 +72,43 @@ def _codal_letters(payload) -> list[dict]:
     return letters
 
 
+
+def _codal_page_count(payload) -> int:
+    """Return CODAL's reported total page count (the API's Page field).
+
+    The search API exposes Page as the total number of pages, not a page-size
+    parameter. XML fallback uses the same element name. Unknown metadata is
+    treated conservatively as a single page.
+    """
+    if isinstance(payload, dict):
+        value = payload.get("Page", payload.get("page"))
+    else:
+        if isinstance(payload, bytes):
+            payload = payload.decode("utf-8-sig", errors="replace")
+        try:
+            parsed = json.loads(payload) if isinstance(payload, str) else None
+        except ValueError:
+            parsed = None
+        if isinstance(parsed, dict):
+            value = parsed.get("Page", parsed.get("page"))
+        else:
+            value = None
+            try:
+                root = ET.fromstring(payload)
+                for element in root.iter():
+                    if element.tag.rsplit("}", 1)[-1].lower() == "page" and element.text:
+                        value = element.text
+                        break
+            except (ET.ParseError, TypeError):
+                pass
+    try:
+        return max(1, int(value))
+    except (TypeError, ValueError):
+        return 1
+
+
+MAX_CODAL_DIVIDEND_PAGES = 50
+
 def parse_codal_dividend_notices(payload) -> list[dict]:
     """Parse CODAL search JSON/XML; retain only dividend-related notice metadata."""
     letters = _codal_letters(payload)
@@ -206,44 +243,78 @@ def _excel_url(value: str | None) -> str | None:
 
 def collect_dividend_notices(client: TsetmcClient, repo: Repository, cfg: Config,
                              company: dict, issue) -> dict:
+    """Collect all reported CODAL search pages, with a hard safety cap.
+
+    Page 1 determines the total page count. Each page is cached independently
+    by the HTTP client, so an interrupted run can resume without repeating
+    successful network requests. Previously persisted notices are never deleted.
+    """
     symbol = company["symbol"]
     ins = company["ins_code"]
-    # Reuse a recent search outcome, including a failed/404 outcome, for the cache TTL.
-    # This avoids repeating a blocked CODAL request on every local rebuild; force-refresh retries.
+    base_params = ("&Audited=true&AuditorRef=-1&Category=-1&Childs=true&CompanyState=-1"
+                   "&CompanyType=-1&Consolidatable=true&IsNotAudited=false&Length=-1&LetterType=-1"
+                   "&Mains=true&NotAudited=true&NotConsolidatable=true&Publisher=false"
+                   f"&Subject={quote('سود', safe='')}&Symbol={quote(symbol, safe='')}"
+                   "&TracingNo=-1&search=true")
+
+    def page_url(page: int) -> str:
+        return f"{CODAL_SEARCH_BASE}?{base_params.lstrip('&')}&PageNumber={page}"
+
+    # Preserve the old negative-result cache: a confirmed 404 is not retried on
+    # every incremental pipeline run. Successful pages use the HTTP TTL cache.
     previous = repo.get_coverage(ins, "codal_dividend_search").get(("codal_dividend_search", "page:1"))
-    if previous and not cfg.force_refresh:
+    if previous and not cfg.force_refresh and previous.get("status") == "not_found":
         try:
             updated = dt.datetime.strptime(previous["updated_at"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=dt.timezone.utc)
             if (dt.datetime.now(dt.timezone.utc) - updated).total_seconds() < cfg.cache_ttl_s:
                 return {"status": "cached_coverage", "records": previous.get("rows") or 0}
         except (TypeError, ValueError):
             pass
-    # One bounded first-page search per update. Existing notices are upserted, never deleted.
-    url = (f"{CODAL_SEARCH_BASE}?Audited=true&AuditorRef=-1&Category=-1&Childs=true&CompanyState=-1"
-           f"&CompanyType=-1&Consolidatable=true&IsNotAudited=false&Length=-1&LetterType=-1"
-           f"&Mains=true&NotAudited=true&NotConsolidatable=true&PageNumber=1&Publisher=false"
-           f"&Subject={quote('سود', safe='')}&Symbol={quote(symbol, safe='')}&TracingNo=-1&search=true")
-    try:
-        # CODAL search throttles aggressively by source IP. Keep this dedicated
-        # first-party request below the observed request-rate threshold.
-        getattr(client, "_sleep", lambda _seconds: None)(3.0)
-        response = client.get(url, endpoint="codal_dividend_search", expect="text", cache="ttl",
-                              symbol=symbol, ins_code=ins)
-        if not response.found:
-            repo.set_coverage(ins, "codal_dividend_search", "page:1", "not_found", 0, "CODAL search returned 404")
-            return {"status": "not_found", "records": 0}
-        rows = parse_codal_dividend_notices(response.body)
-    except ParseError as exc:
-        repo.set_coverage(ins, "codal_dividend_search", "page:1", "unparseable", 0, str(exc)[:200])
-        issue("warning", "codal_dividend_search_unparseable", str(exc))
-        return {"status": "unparseable", "records": 0}
-    except TsetmcError as exc:
-        repo.set_coverage(ins, "codal_dividend_search", "page:1", "failed", 0, str(exc)[:200])
-        issue("warning", "codal_dividend_search_failed", str(exc))
-        return {"status": "failed", "records": 0}
-    count = repo.upsert_dividend_notices(ins, rows)
+
+    all_rows: dict[str, dict] = {}
     parsed_documents = 0
-    for row in rows:
+    total_pages = 1
+    page_results = []
+    for page in range(1, MAX_CODAL_DIVIDEND_PAGES + 1):
+        url = page_url(page)
+        try:
+            # CODAL applies aggressive source-IP throttling. Keep a deliberate
+            # pause between page requests; the HTTP client's own throttle also applies.
+            getattr(client, "_sleep", lambda _seconds: None)(3.0)
+            response = client.get(url, endpoint="codal_dividend_search", expect="text", cache="ttl",
+                                  symbol=symbol, ins_code=ins)
+            if not response.found:
+                status = "not_found"
+                repo.set_coverage(ins, "codal_dividend_search", f"page:{page}", status, 0,
+                                  "CODAL search returned 404")
+                if page == 1:
+                    return {"status": status, "records": 0}
+                break
+            page_rows = parse_codal_dividend_notices(response.body)
+            if page == 1:
+                total_pages = min(_codal_page_count(response.body), MAX_CODAL_DIVIDEND_PAGES)
+            for row in page_rows:
+                all_rows[row["source_notice_id"]] = row
+            page_results.append((page, len(page_rows)))
+            repo.set_coverage(ins, "codal_dividend_search", f"page:{page}", "ok", len(page_rows),
+                              f"reported_pages={total_pages}")
+        except ParseError as exc:
+            repo.set_coverage(ins, "codal_dividend_search", f"page:{page}", "unparseable", 0, str(exc)[:200])
+            issue("warning", "codal_dividend_search_unparseable", str(exc))
+            if page == 1:
+                return {"status": "unparseable", "records": 0}
+            break
+        except TsetmcError as exc:
+            repo.set_coverage(ins, "codal_dividend_search", f"page:{page}", "failed", 0, str(exc)[:200])
+            issue("warning", "codal_dividend_search_failed", str(exc))
+            if page == 1:
+                return {"status": "failed", "records": 0}
+            break
+        if page >= total_pages:
+            break
+
+    count = repo.upsert_dividend_notices(ins, list(all_rows.values()))
+    for row in all_rows.values():
         excel_url = _excel_url(row.get("excel_url")) if row.get("has_excel") else None
         if not excel_url:
             continue
@@ -253,7 +324,7 @@ def collect_dividend_notices(client: TsetmcClient, repo: Repository, cfg: Config
             if not document.found:
                 continue
             extracted = parse_codal_dividend_report_html(document.body)
-        except TsetmcError as exc:
+        except (TsetmcError, ParseError) as exc:
             issue("info", "codal_dividend_document_unavailable", str(exc))
             continue
         if not extracted["evidence"]:
@@ -265,6 +336,13 @@ def collect_dividend_notices(client: TsetmcClient, repo: Repository, cfg: Config
         row["raw"] = {**row["raw"], "excel_url": excel_url, "parsed_evidence": extracted["evidence"]}
         repo.upsert_dividend_notices(ins, [row])
         parsed_documents += 1
-    repo.set_coverage(ins, "codal_dividend_search", "page:1", "ok", count,
-                      f"first page only; {parsed_documents} report tables yielded explicit DPS/date fields; Ex-date never inferred")
-    return {"status": "ok", "records": count, "parsed_documents": parsed_documents, "url": url}
+
+    truncated = total_pages >= MAX_CODAL_DIVIDEND_PAGES
+    detail = (f"pages_collected={len(page_results)}; reported_pages={total_pages}; "
+              f"page_cap={MAX_CODAL_DIVIDEND_PAGES}; truncated_at_cap={str(truncated).lower()}; "
+              f"{parsed_documents} report tables yielded explicit DPS/date fields; Ex-date never inferred")
+    repo.set_coverage(ins, "codal_dividend_search", "page:1", "ok", count, detail)
+    return {"status": "ok", "records": count, "pages_collected": len(page_results),
+            "reported_pages": total_pages, "truncated": truncated,
+            "parsed_documents": parsed_documents, "url": page_url(1)}
+
