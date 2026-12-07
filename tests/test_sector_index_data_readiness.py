@@ -630,7 +630,10 @@ def test_force_refresh_bypasses_cached_page_and_prior_failure_coverage(env):
         # entry. force_refresh must bypass both the coverage shortcut and HTTP cache.
         page2_url = next(url for (url,) in repo.conn.execute(
             "SELECT url FROM http_cache WHERE url LIKE '%PageNumber=2%'"))
+        repo.set_coverage(ins, "codal_dividend_search", "page:1", "not_found", 0, "previous cached page-1 failure")
         repo.set_coverage(ins, "codal_dividend_search", "page:2", "failed", 0, "previous request failure")
+        repo.set_coverage(ins, "codal_dividend_search", "summary", "not_found", 0,
+                          "previous cached page-1 failure")
         cfg.force_refresh = True
 
         def fresh_handler(request):
