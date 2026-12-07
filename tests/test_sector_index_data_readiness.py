@@ -278,3 +278,387 @@ def test_workbook_contains_sector_index_source_sheets_and_quality_statuses(env):
     assert wb["dividend_history"].max_row == 2
     assert wb["price_adjustments"].max_row == 2
     assert wb["instrument_metadata"].cell(2, 3).value == "27"
+
+
+# Pagination/recovery tests use a real TsetmcClient over httpx.MockTransport so
+# request counts, URL cache keys, TTL behavior and force-refresh are exercised.
+import httpx
+from providers.tsetmc.client import TsetmcClient
+
+
+def _dividend_letter(tracing_no):
+    return {
+        "TracingNo": tracing_no,
+        "Title": "تصمیمات مجمع در خصوص تقسیم سود نقدی",
+        "PublishDateTime": "۱۴۰۵/۰۴/۲۲ ۱۲:۲۶:۳۱",
+        "Url": f"/Reports/{tracing_no}",
+        "HasExcel": False,
+    }
+
+
+def _codal_json(total_pages, tracing_ids):
+    return json.dumps({"Page": total_pages,
+                       "Letters": [_dividend_letter(value) for value in tracing_ids]},
+                      ensure_ascii=False)
+
+
+def _paged_client(cfg, repo, handler):
+    cfg.max_retries = 0
+    return TsetmcClient(cfg, repo, transport=httpx.MockTransport(handler), sleep=lambda _seconds: None)
+
+
+def _coverage(repo, ins, request_key):
+    return repo.get_coverage(ins, "codal_dividend_search").get(
+        ("codal_dividend_search", request_key))
+
+
+def _stored_notice_ids(repo, ins):
+    return {row["source_notice_id"] for row in repo.get_dividend_notices(ins)}
+
+
+def test_codal_two_page_collection_has_independent_page_and_summary_coverage(env):
+    cfg, repo, _unused, _fake = env
+    ins = "12345678901234567"
+    calls = []
+
+    def handler(request):
+        page = int(request.url.params["PageNumber"])
+        calls.append(page)
+        return httpx.Response(200, text=_codal_json(2, [8100 + page]))
+
+    client = _paged_client(cfg, repo, handler)
+    try:
+        result = collect_dividend_notices(client, repo, cfg,
+                                          {"ins_code": ins, "symbol": "تست"},
+                                          lambda *a, **k: None)
+        assert calls == [1, 2]
+        assert client.network_requests == 2
+        assert result["complete"] is True
+        assert result["partial"] is False
+        assert result["truncated"] is False
+        assert result["status"] == "ok"
+        assert _coverage(repo, ins, "page:1")["status"] == "ok"
+        assert _coverage(repo, ins, "page:2")["status"] == "ok"
+        assert _coverage(repo, ins, "summary")["status"] == "ok"
+        assert "complete=true" in _coverage(repo, ins, "summary")["detail"]
+        cache_urls = [row[0] for row in repo.conn.execute(
+            "SELECT url FROM http_cache WHERE url LIKE '%PageNumber=%'")]
+        assert len(cache_urls) == 2
+        assert len(set(cache_urls)) == 2
+        assert {int(url.rsplit("PageNumber=", 1)[1]) for url in cache_urls} == {1, 2}
+        assert _stored_notice_ids(repo, ins) == {"8101", "8102"}
+    finally:
+        client.close()
+
+
+def test_codal_three_pages_and_duplicate_tracing_ids_are_deduplicated(env):
+    cfg, repo, _unused, _fake = env
+    ins = "12345678901234567"
+    calls = []
+
+    def handler(request):
+        page = int(request.url.params["PageNumber"])
+        calls.append(page)
+        ids = {1: [8201], 2: [8201, 8202], 3: [8203]}[page]
+        return httpx.Response(200, text=_codal_json(3, ids))
+
+    client = _paged_client(cfg, repo, handler)
+    try:
+        result = collect_dividend_notices(client, repo, cfg,
+                                          {"ins_code": ins, "symbol": "تست"},
+                                          lambda *a, **k: None)
+        assert calls == [1, 2, 3]
+        assert result["pages_collected"] == 3
+        assert result["records"] == 3
+        assert result["complete"] is True
+        assert _stored_notice_ids(repo, ins) == {"8201", "8202", "8203"}
+        assert len(repo.get_dividend_notices(ins)) == 3
+    finally:
+        client.close()
+
+
+def test_page_two_failure_is_partial_and_retains_page_one_notice(env):
+    cfg, repo, _unused, _fake = env
+    ins = "12345678901234567"
+    calls = []
+
+    def handler(request):
+        page = int(request.url.params["PageNumber"])
+        calls.append(page)
+        if page == 1:
+            return httpx.Response(200, text=_codal_json(2, [8301]))
+        return httpx.Response(503, text="temporarily unavailable")
+
+    client = _paged_client(cfg, repo, handler)
+    try:
+        result = collect_dividend_notices(client, repo, cfg,
+                                          {"ins_code": ins, "symbol": "تست"},
+                                          lambda *a, **k: None)
+        assert calls == [1, 2]
+        assert result["status"] == "partial"
+        assert result["complete"] is False
+        assert result["partial"] is True
+        assert result["truncated"] is False
+        assert result["page_failure"] == "failed"
+        assert _stored_notice_ids(repo, ins) == {"8301"}
+        assert _coverage(repo, ins, "page:1")["status"] == "ok"
+        assert _coverage(repo, ins, "page:2")["status"] == "failed"
+        assert _coverage(repo, ins, "summary")["status"] == "partial"
+        assert "complete=false" in _coverage(repo, ins, "summary")["detail"]
+        failed_url = next(url for (url,) in repo.conn.execute(
+            "SELECT url FROM fetch_log WHERE endpoint='codal_dividend_search' AND outcome='error'"))
+        assert repo.cache_get(failed_url) is None
+    finally:
+        client.close()
+
+
+def test_partial_run_resumes_without_redownloading_successful_cached_pages(env):
+    cfg, repo, _unused, _fake = env
+    ins = "12345678901234567"
+    calls = []
+    fail_last = {"value": True}
+
+    def handler(request):
+        page = int(request.url.params["PageNumber"])
+        calls.append(page)
+        if page == 3 and fail_last["value"]:
+            return httpx.Response(503, text="temporary failure")
+        return httpx.Response(200, text=_codal_json(3, [8400 + page]))
+
+    client = _paged_client(cfg, repo, handler)
+    try:
+        first = collect_dividend_notices(client, repo, cfg,
+                                         {"ins_code": ins, "symbol": "تست"},
+                                         lambda *a, **k: None)
+        assert first["partial"] is True
+        assert calls == [1, 2, 3]
+        assert _stored_notice_ids(repo, ins) == {"8401", "8402"}
+        fail_last["value"] = False
+        second = collect_dividend_notices(client, repo, cfg,
+                                          {"ins_code": ins, "symbol": "تست"},
+                                          lambda *a, **k: None)
+        # Page 1 is deliberately refreshed to learn the current page count;
+        # successful page 2 comes from the existing HTTP cache, page 3 retries.
+        assert calls == [1, 2, 3, 1, 3]
+        assert second["complete"] is True
+        assert second["partial"] is False
+        assert _stored_notice_ids(repo, ins) == {"8401", "8402", "8403"}
+    finally:
+        client.close()
+
+
+def test_page_count_increase_between_runs_discovers_new_pages(env):
+    cfg, repo, _unused, _fake = env
+    ins = "12345678901234567"
+    calls = []
+    reported = {"pages": 1}
+
+    def handler(request):
+        page = int(request.url.params["PageNumber"])
+        calls.append(page)
+        return httpx.Response(200, text=_codal_json(reported["pages"], [8500 + page]))
+
+    client = _paged_client(cfg, repo, handler)
+    try:
+        first = collect_dividend_notices(client, repo, cfg,
+                                         {"ins_code": ins, "symbol": "تست"},
+                                         lambda *a, **k: None)
+        assert first["complete"] is True
+        assert calls == [1]
+        reported["pages"] = 3
+        second = collect_dividend_notices(client, repo, cfg,
+                                          {"ins_code": ins, "symbol": "تست"},
+                                          lambda *a, **k: None)
+        assert calls == [1, 1, 2, 3]
+        assert second["reported_pages"] == 3
+        assert second["complete"] is True
+        assert _stored_notice_ids(repo, ins) == {"8501", "8502", "8503"}
+    finally:
+        client.close()
+
+
+def test_page_count_decrease_does_not_delete_notices_from_older_pages(env):
+    cfg, repo, _unused, _fake = env
+    ins = "12345678901234567"
+    calls = []
+    reported = {"pages": 3}
+
+    def handler(request):
+        page = int(request.url.params["PageNumber"])
+        calls.append((reported["pages"], page))
+        return httpx.Response(200, text=_codal_json(reported["pages"], [8600 + page]))
+
+    client = _paged_client(cfg, repo, handler)
+    try:
+        first = collect_dividend_notices(client, repo, cfg,
+                                         {"ins_code": ins, "symbol": "تست"},
+                                         lambda *a, **k: None)
+        assert first["complete"] is True
+        assert _stored_notice_ids(repo, ins) == {"8601", "8602", "8603"}
+        reported["pages"] = 1
+        second = collect_dividend_notices(client, repo, cfg,
+                                          {"ins_code": ins, "symbol": "تست"},
+                                          lambda *a, **k: None)
+        assert second["complete"] is True
+        assert second["reported_pages"] == 1
+        assert calls[-1] == (1, 1)
+        assert _stored_notice_ids(repo, ins) == {"8601", "8602", "8603"}
+    finally:
+        client.close()
+
+
+def test_more_than_fifty_reported_pages_attempts_exactly_fifty_and_marks_truncated(env):
+    cfg, repo, _unused, _fake = env
+    ins = "12345678901234567"
+    calls = []
+
+    def handler(request):
+        page = int(request.url.params["PageNumber"])
+        calls.append(page)
+        return httpx.Response(200, text=_codal_json(57, [8700 + page]))
+
+    client = _paged_client(cfg, repo, handler)
+    try:
+        result = collect_dividend_notices(client, repo, cfg,
+                                          {"ins_code": ins, "symbol": "تست"},
+                                          lambda *a, **k: None)
+        assert calls == list(range(1, 51))
+        assert client.network_requests == 50
+        assert result["status"] == "partial"
+        assert result["complete"] is False
+        assert result["partial"] is True
+        assert result["truncated"] is True
+        assert result["reported_pages"] == 57
+        summary = _coverage(repo, ins, "summary")
+        assert summary["status"] == "partial"
+        assert "truncated=true" in summary["detail"]
+        assert len(_stored_notice_ids(repo, ins)) == 50
+    finally:
+        client.close()
+
+
+def test_invalid_later_page_is_evicted_and_does_not_erase_prior_notices(env):
+    cfg, repo, _unused, _fake = env
+    ins = "12345678901234567"
+    calls = []
+    malformed = {"value": True}
+
+    def handler(request):
+        page = int(request.url.params["PageNumber"])
+        calls.append(page)
+        if page == 2 and malformed["value"]:
+            return httpx.Response(200, text="<html>temporary block page")
+        return httpx.Response(200, text=_codal_json(2, [8800 + page]))
+
+    client = _paged_client(cfg, repo, handler)
+    try:
+        first = collect_dividend_notices(client, repo, cfg,
+                                         {"ins_code": ins, "symbol": "تست"},
+                                         lambda *a, **k: None)
+        assert first["partial"] is True
+        assert first["page_failure"] == "unparseable"
+        assert _stored_notice_ids(repo, ins) == {"8801"}
+        page2_url = next(url for (url,) in repo.conn.execute(
+            "SELECT url FROM fetch_log WHERE endpoint='codal_dividend_search' "
+            "AND url LIKE '%PageNumber=2%' ORDER BY id DESC LIMIT 1"))
+        assert repo.cache_get(page2_url) is None
+        assert _coverage(repo, ins, "page:2")["status"] == "unparseable"
+        malformed["value"] = False
+        second = collect_dividend_notices(client, repo, cfg,
+                                          {"ins_code": ins, "symbol": "تست"},
+                                          lambda *a, **k: None)
+        assert calls == [1, 2, 1, 2]
+        assert second["complete"] is True
+        assert _stored_notice_ids(repo, ins) == {"8801", "8802"}
+    finally:
+        client.close()
+
+
+def test_page_one_request_failure_never_leaves_successful_summary(env):
+    cfg, repo, _unused, _fake = env
+    ins = "12345678901234567"
+    calls = []
+
+    def handler(request):
+        calls.append(int(request.url.params["PageNumber"]))
+        return httpx.Response(503, text="offline")
+
+    client = _paged_client(cfg, repo, handler)
+    try:
+        result = collect_dividend_notices(client, repo, cfg,
+                                          {"ins_code": ins, "symbol": "تست"},
+                                          lambda *a, **k: None)
+        assert calls == [1]
+        assert result["status"] == "failed"
+        assert result["complete"] is False
+        assert result["partial"] is False
+        assert _coverage(repo, ins, "page:1")["status"] == "failed"
+        assert _coverage(repo, ins, "summary")["status"] == "failed"
+        assert _coverage(repo, ins, "summary")["status"] != "ok"
+    finally:
+        client.close()
+
+
+def test_force_refresh_bypasses_cached_page_and_prior_failure_coverage(env):
+    cfg, repo, _unused, _fake = env
+    ins = "12345678901234567"
+    company = {"ins_code": ins, "symbol": "تست"}
+    calls = []
+
+    def first_handler(request):
+        page = int(request.url.params["PageNumber"])
+        calls.append(("first", page))
+        return httpx.Response(200, text=_codal_json(2, [8900 + page]))
+
+    client = _paged_client(cfg, repo, first_handler)
+    try:
+        first = collect_dividend_notices(client, repo, cfg, company, lambda *a, **k: None)
+        assert first["complete"] is True
+        # Simulate the recorded page-2 failure coexisting with an older cache
+        # entry. force_refresh must bypass both the coverage shortcut and HTTP cache.
+        page2_url = next(url for (url,) in repo.conn.execute(
+            "SELECT url FROM http_cache WHERE url LIKE '%PageNumber=2%'"))
+        repo.set_coverage(ins, "codal_dividend_search", "page:2", "failed", 0, "previous request failure")
+        cfg.force_refresh = True
+
+        def fresh_handler(request):
+            page = int(request.url.params["PageNumber"])
+            calls.append(("refresh", page))
+            return httpx.Response(200, text=_codal_json(2, [9000 + page]))
+
+        client._http.close()
+        client._http = httpx.Client(transport=httpx.MockTransport(fresh_handler), follow_redirects=True)
+        client.network_requests = 0
+        second = collect_dividend_notices(client, repo, cfg, company, lambda *a, **k: None)
+        assert calls == [("first", 1), ("first", 2), ("refresh", 1), ("refresh", 2)]
+        assert client.network_requests == 2
+        assert second["complete"] is True
+        assert _coverage(repo, ins, "page:2")["status"] == "ok"
+        assert {"8901", "8902", "9001", "9002"} <= _stored_notice_ids(repo, ins)
+    finally:
+        client.close()
+
+
+def test_missing_or_invalid_page_count_fails_closed_as_partial(env):
+    cfg, repo, _unused, _fake = env
+    ins = "12345678901234567"
+
+    def handler(request):
+        return httpx.Response(200, text=json.dumps({"Letters": [_dividend_letter(9101)]},
+                                                   ensure_ascii=False))
+
+    client = _paged_client(cfg, repo, handler)
+    try:
+        result = collect_dividend_notices(client, repo, cfg,
+                                          {"ins_code": ins, "symbol": "تست"},
+                                          lambda *a, **k: None)
+        assert result["complete"] is False
+        assert result["partial"] is True
+        assert result["status"] == "partial"
+        assert result["reported_pages"] is None
+        assert _coverage(repo, ins, "page:1")["status"] == "ok"
+        assert _coverage(repo, ins, "summary")["status"] == "partial"
+        assert _stored_notice_ids(repo, ins) == {"9101"}
+    finally:
+        client.close()
+
