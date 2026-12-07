@@ -269,11 +269,12 @@ def build_workbook(repo: Repository, cfg: Config, company: dict) -> Workbook:
     CLASSIFICATION_COLUMNS = ["symbol","ins_code","industry_code_cSecVal","industry_name_lSecVal",
                               "subindustry_code_cSoSecVal","subindustry_name_lSoSecVal",
                               "source_endpoint","source_url","raw_json","retrieved_at"]
-    _write_table(wb, "instrument_metadata", CLASSIFICATION_COLUMNS, [[
+    classification_rows = [[
         sym,ins,classification["c_sec_val"],classification["l_sec_val"],classification["c_so_sec_val"],
         classification["l_so_sec_val"],classification["source_endpoint"],classification["source_url"],
-        classification["raw_json"],classification["retrieved_at"]] if classification else
-        [[sym,ins,None,None,None,None,None,None,None,None]])
+        classification["raw_json"],classification["retrieved_at"]]] if classification else [
+        [sym,ins,None,None,None,None,None,None,None,None]]
+    _write_table(wb, "instrument_metadata", CLASSIFICATION_COLUMNS, classification_rows)
 
     prog = repo.get_progress(ins) or {}
     stats = json.loads(prog.get("detail") or "{}") if prog.get("status") == "completed" else {}
