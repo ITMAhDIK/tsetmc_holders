@@ -148,7 +148,7 @@ def test_source_dataset_upserts_are_idempotent_and_keep_raw_payload(env):
     repo.conn.execute(
         """INSERT INTO corporate_actions(ins_code,date,action_type,ratio,detail,source_endpoint,source_url,retrieved_at)
            VALUES (?,?,?,?,?,?,?,?)""",
-        ("12345678901234567","2019-11-14","price_adjustment",Decimal("0.95"),"legacy adjustment",
+        ("12345678901234567","2019-11-14","price_adjustment",0.95,"legacy adjustment",
          "ClosingPrice/GetPriceAdjustList","https://cdn.tsetmc.com/legacy","2020-01-01T00:00:00Z"))
     adjustments = repo.get_price_adjustments("12345678901234567")
     assert repo.get_instrument_classification("12345678901234567")["c_sec_val"] == "27"
@@ -156,7 +156,7 @@ def test_source_dataset_upserts_are_idempotent_and_keep_raw_payload(env):
     new_row = next(r for r in adjustments if r["date"] == "2019-11-13")
     legacy_row = next(r for r in adjustments if r["date"] == "2019-11-14")
     assert json.loads(new_row["raw_json"])["dEven"] == 20191113
-    assert legacy_row["legacy_ratio"] == Decimal("0.95")
+    assert float(legacy_row["legacy_ratio"]) == 0.95
     assert legacy_row["legacy_detail"] == "legacy adjustment"
     assert len(repo.get_dividend_notices("12345678901234567")) == 1
 
