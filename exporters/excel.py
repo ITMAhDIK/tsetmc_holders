@@ -261,10 +261,12 @@ def build_workbook(repo: Repository, cfg: Config, company: dict) -> Workbook:
 
     adjustment_rows = repo.get_price_adjustments(ins)
     ADJUSTMENT_COLUMNS = ["symbol","date","date_gregorian","p_closing_adjusted","p_closing_not_adjusted",
-                          "corporate_type_code","source_url","raw_json","retrieved_at"]
+                          "corporate_type_code","source_url","raw_json","retrieved_at",
+                          "legacy_ratio","legacy_detail","source_endpoint"]
     _write_table(wb, "price_adjustments", ADJUSTMENT_COLUMNS, [
         [sym,_jal(r["date"]),r["date"],r["p_closing_adjusted"],r["p_closing_not_adjusted"],
-         r["corporate_type_code"],r["source_url"],r["raw_json"],r["retrieved_at"]] for r in adjustment_rows])
+         r["corporate_type_code"],r["source_url"],r["raw_json"],r["retrieved_at"],
+         r.get("legacy_ratio"),r.get("legacy_detail"),r.get("source_endpoint")] for r in adjustment_rows])
 
     classification = repo.get_instrument_classification(ins)
     CLASSIFICATION_COLUMNS = ["symbol","ins_code","industry_code_cSecVal","industry_name_lSecVal",
