@@ -132,6 +132,18 @@ def test_source_dataset_upserts_are_idempotent_and_keep_raw_payload(env):
     notice = {"source_notice_id": "notice-1", "title": "تقسیم سود", "announcement_date": "2025-03-01",
               "source_url": "https://codal.ir/Reports/notice-1", "raw": {"TracingNo": "notice-1"}}
     repo.upsert_dividend_notices("12345678901234567", [notice, notice])
+    repo.upsert_dividend_notices("12345678901234567", [{
+        **notice, "dps": Decimal("480"), "assembly_date": "2025-02-20",
+        "payment_date": "2025-03-15", "approval_status": "assembly_decision_disclosed",
+        "verification_status": "source_document_fields_extracted",
+    }])
+    # A later metadata-only search refresh must not erase parsed source-document values.
+    repo.upsert_dividend_notices("12345678901234567", [notice])
+    stored_notice = repo.get_dividend_notices("12345678901234567")[0]
+    assert float(stored_notice["dps"]) == 480
+    assert stored_notice["assembly_date"] == "2025-02-20"
+    assert stored_notice["payment_date"] == "2025-03-15"
+    assert stored_notice["verification_status"] == "source_document_fields_extracted"
     # Preserve pre-v3 adjustment evidence already recorded in corporate_actions.
     repo.conn.execute(
         """INSERT INTO corporate_actions(ins_code,date,action_type,ratio,detail,source_endpoint,source_url,retrieved_at)
