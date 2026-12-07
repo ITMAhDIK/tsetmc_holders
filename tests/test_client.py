@@ -92,3 +92,54 @@ def test_throttle_spaces_requests(tmp_path):
     client.get("https://x/api/1", endpoint="t", cache="none")
     client.get("https://x/api/2", endpoint="t", cache="none")
     assert sleeps and abs(sum(sleeps) - 1.0) < 1e-9
+
+
+def test_full_url_is_cache_identity_for_adjacent_pagination_pages(tmp_path):
+    calls = []
+
+    def handler(req):
+        calls.append(str(req.url))
+        page = req.url.params["PageNumber"]
+        return httpx.Response(200, text='{"page":%s}' % page)
+
+    client, repo, _ = make(handler, tmp_path)
+    try:
+        page1 = "https://search.codal.ir/api/search/v2/q?Symbol=TEST&PageNumber=1"
+        page2 = "https://search.codal.ir/api/search/v2/q?Symbol=TEST&PageNumber=2"
+        first_page1 = client.get(page1, endpoint="codal", cache="ttl")
+        first_page2 = client.get(page2, endpoint="codal", cache="ttl")
+        cached_page1 = client.get(page1, endpoint="codal", cache="ttl")
+        assert first_page1.body == '{"page":1}'
+        assert first_page2.body == '{"page":2}'
+        assert cached_page1.from_cache is True
+        assert cached_page1.body == '{"page":1}'
+        assert calls == [page1, page2]
+        assert repo.cache_get(page1)[1] != repo.cache_get(page2)[1]
+    finally:
+        client.close()
+
+
+def test_http_ttl_expiration_refetches_cached_page(tmp_path):
+    import datetime as dt
+
+    calls = []
+
+    def handler(req):
+        calls.append(1)
+        return httpx.Response(200, text='{"attempt":%d}' % len(calls))
+
+    client, repo, _ = make(handler, tmp_path, cache_ttl_s=1)
+    url = "https://search.codal.ir/api/search/v2/q?Symbol=TEST&PageNumber=2"
+    try:
+        first = client.get(url, endpoint="codal", cache="ttl")
+        assert first.from_cache is False
+        # Move only the cache timestamp beyond the configured TTL.
+        expired = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(seconds=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        repo.conn.execute("UPDATE http_cache SET fetched_at=? WHERE url=?", (expired, url))
+        repo.conn.commit()
+        second = client.get(url, endpoint="codal", cache="ttl")
+        assert second.from_cache is False
+        assert second.body == '{"attempt":2}'
+        assert len(calls) == 2
+    finally:
+        client.close()
