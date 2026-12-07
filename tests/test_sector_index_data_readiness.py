@@ -53,6 +53,7 @@ def test_v3_migration_is_additive_and_preserves_existing_company_data(tmp_path):
     conn = connect(path)
     conn.execute("INSERT INTO companies(ins_code,symbol) VALUES (?,?)", ("12345678901234567", "TEST"))
     conn.execute("PRAGMA user_version=2")
+    conn.commit()
     conn.close()
 
     upgraded = connect(path)
