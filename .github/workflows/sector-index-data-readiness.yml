@@ -23,6 +23,6 @@ jobs:
       - name: Focused CODAL pagination and recovery tests
         run: python -m pytest tests/test_sector_index_data_readiness.py tests/test_client.py -k "codal or page" -q
       - name: Migration and Excel compatibility tests
-        run: python -m pytest tests/test_migration_and_parsers_v2.py tests/test_bug014_export_only.py tests/test_per_symbol_atomic_export.py tests/test_sector_index_data_readiness.py -k "migration or export or workbook" -q
+        run: python -m pytest tests/test_migration_and_parsers_v2.py tests/test_bug014_export_only.py tests/test_per_symbol_atomic_export.py tests/test_sector_index_data_readiness.py -q
       - name: Full project test suite
         run: python -m pytest tests -q
