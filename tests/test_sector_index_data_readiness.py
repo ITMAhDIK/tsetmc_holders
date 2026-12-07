@@ -12,6 +12,7 @@ from providers.tsetmc.models import DailyPrice
 from providers.tsetmc.client import FetchResult
 from decimal import Decimal
 import datetime as dt
+from pathlib import Path
 
 
 def test_industry_and_subindustry_fields_are_parsed_without_market_board_confusion():
@@ -711,3 +712,25 @@ def test_page_two_failure_is_retried_and_later_run_completes_without_data_loss(e
     finally:
         client.close()
 
+
+
+def test_sector_index_readiness_documentation_matches_codal_pagination_scope():
+    documentation = (Path(__file__).resolve().parents[1] /
+                     "docs" / "SECTOR_INDEX_DATA_READINESS.md").read_text(encoding="utf-8")
+    lowered = documentation.lower()
+
+    # Guard against the obsolete statement that CODAL discovery is page-one-only.
+    assert "limited to the first result page" not in lowered
+    assert "bounded to page 1" not in lowered
+    assert "first page only" not in lowered
+
+    # Keep the actual implementation limits and unresolved data gaps explicit.
+    assert "50 pages per instrument per invocation" in lowered
+    assert "complete historical coverage" in lowered
+    assert "every issuer" in lowered
+    assert "ex-date" in lowered
+    assert "explicitly verified source" in lowered
+    assert "ole2" in lowered
+    assert "pdf" in lowered
+    assert "truncated=true" in lowered
+    assert "summary" in lowered
