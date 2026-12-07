@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 import sqlite3
 
-from collectors.dividends import parse_codal_dividend_notices
+from collectors.dividends import collect_dividend_notices, parse_codal_dividend_notices
 from collectors.industry import parse_instrument_classification
 from database.sqlite import connect
 from exporters.excel import build_workbook
@@ -46,6 +46,18 @@ def test_codal_dividend_notice_parser_keeps_metadata_and_never_invents_dps_or_ex
     assert rows[0]["ex_date"] is None
     assert rows[0]["assembly_date"] is None
     assert rows[0]["verification_status"] == "notice_discovered"
+
+
+def test_codal_failed_search_is_covered_and_not_retried_on_every_incremental_run(env):
+    cfg, repo, client, fake = env
+    company = {"ins_code": "12345678901234567", "symbol": "تست"}
+    issue = lambda *args, **kwargs: None
+    first = collect_dividend_notices(client, repo, cfg, company, issue)
+    requests_after_first = client.network_requests
+    second = collect_dividend_notices(client, repo, cfg, company, issue)
+    assert first["status"] == "not_found"
+    assert second["status"] == "cached_coverage"
+    assert client.network_requests == requests_after_first
 
 
 def test_v3_migration_is_additive_and_preserves_existing_company_data(tmp_path):
@@ -99,6 +111,10 @@ def test_workbook_contains_sector_index_source_sheets_and_quality_statuses(env):
                    Decimal("101"), Decimal("97"), Decimal("95"), 10, Decimal("1000"), Decimal("100000")),
         DailyPrice(dt.date(2020, 1, 2), Decimal("101"), Decimal("100"), Decimal("100"),
                    Decimal("102"), Decimal("99"), Decimal("100"), 0, Decimal("0"), Decimal("0")),
+        DailyPrice(dt.date(2020, 1, 3), Decimal("102"), Decimal("101"), Decimal("101"),
+                   Decimal("103"), Decimal("100"), Decimal("101"), 10, Decimal("1000"), Decimal("102000")),
+        DailyPrice(dt.date(2020, 1, 4), Decimal("103"), Decimal("102"), Decimal("102"),
+                   Decimal("104"), Decimal("101"), Decimal("102"), 10, Decimal("1000"), Decimal("103000")),
     ]
     repo.replace_trading_days(ins, prices, "https://cdn.tsetmc.com/api/ClosingPrice/GetClosingPriceDailyList/123/0")
     repo.upsert_share_counts(ins, [
@@ -106,6 +122,8 @@ def test_workbook_contains_sector_index_source_sheets_and_quality_statuses(env):
          "data_available": True, "source": "TSETMC", "source_url": "https://cdn.tsetmc.com/history"},
         {"date": "2020-01-02", "total_shares": 1000, "basis": "bracketed_equal_samples",
          "data_available": True, "source": "TSETMC", "source_url": "https://cdn.tsetmc.com/history"},
+        {"date": "2020-01-03", "total_shares": None, "basis": "unavailable",
+         "data_available": False, "source": "TSETMC", "source_url": "https://cdn.tsetmc.com/history"},
     ])
     repo.upsert_price_adjustments(ins, [{"date": "2020-01-02", "p_closing_adjusted": 100,
                                          "p_closing_not_adjusted": 101, "raw": {"dEven": 20200102}}],
@@ -123,6 +141,8 @@ def test_workbook_contains_sector_index_source_sheets_and_quality_statuses(env):
     shares = list(wb["issued_shares_history"].values)
     assert shares[1][7] == "observed"
     assert shares[2][7] == "sampled"
+    assert shares[3][7] == "unavailable"
+    assert shares[4][7] == "missing_not_collected"
     assert wb["dividend_history"].max_row == 2
     assert wb["price_adjustments"].max_row == 2
     assert wb["instrument_metadata"].cell(2, 3).value == "27"
