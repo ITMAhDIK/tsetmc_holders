@@ -121,8 +121,11 @@ def collect_dividend_notices(client: TsetmcClient, repo: Repository, cfg: Config
     url = (f"{CODAL_SEARCH_BASE}?Audited=true&AuditorRef=-1&Category=-1&Childs=true&CompanyState=-1"
            f"&CompanyType=-1&Consolidatable=true&IsNotAudited=false&Length=-1&LetterType=-1"
            f"&Mains=true&NotAudited=true&NotConsolidatable=true&PageNumber=1&Publisher=false"
-           f"&Symbol={quote(symbol, safe='')}&TracingNo=-1&search=true")
+           f"&Subject={quote('سود', safe='')}&Symbol={quote(symbol, safe='')}&TracingNo=-1&search=true")
     try:
+        # CODAL search throttles aggressively by source IP. Keep this dedicated
+        # first-party request below the observed request-rate threshold.
+        getattr(client, "_sleep", lambda _seconds: None)(3.0)
         response = client.get(url, endpoint="codal_dividend_search", expect="text", cache="ttl",
                               symbol=symbol, ins_code=ins)
         if not response.found:

@@ -32,7 +32,7 @@ A dedicated collector queries the CODAL website's first-party search endpoint:
 
 `https://search.codal.ir/api/search/v2/q`
 
-It stores dividend-related notice metadata (TracingNo, title, publication date when parseable, notice URL, and raw search-result JSON). Upserts are keyed by (instrument, source notice ID); existing notices are not deleted.
+It stores dividend-related notice metadata (TracingNo, title, publication date when parseable, notice URL, and raw search-result payload). The client requests JSON explicitly and accepts XML fallback; CODAL Jalali publication dates are normalized to Gregorian ISO dates. Search is filtered by the subject term سود and uses the correct CODAL period-length sentinel (Length=-1), not a page-size value. A three-second delay is applied before each uncached CODAL request to reduce rate-limit pressure. Upserts are keyed by (instrument, source notice ID); existing notices are not deleted.
 
 **Important boundary:** CODAL's search endpoint is not a documented stable public API. The implementation is a bounded first-page notice-discovery collector, not a verified dividend-event parser. It does not currently download/parse notice attachments or extract DPS, Ex-date, assembly date, or payment date. Those fields remain NULL. `approval_status=not_verified` and `verification_status=notice_discovered` are intentional. Corrected/revised notices with a distinct TracingNo are retained as separate source notices; no unverified revision relationship is inferred.
 
