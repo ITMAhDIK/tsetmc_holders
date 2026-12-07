@@ -162,7 +162,7 @@ def test_share_change_structure_is_diagnosed_not_assumed():
     assert parser.parse_share_changes(J('{"instrumentShareChange":[]}')).structure == "empty_list"
     assert parser.parse_share_changes(J('{"instrumentShareChange":null}')).structure == "null_wrapper"
     p = parser.parse_share_changes(J('{"instrumentShareChange":[{"insCode":"1","dEven":20250703,"numberOfShareOld":1000000.0,"numberOfShareNew":2500000.0}]}'))
-    assert p.structure == "list" and p.items[0].old_shares == 1_000_000 and p.items[0].new_shares == 3_500_000
+    assert p.structure == "list" and p.items[0].old_shares == 1_000_000 and p.items[0].new_shares == 2_500_000
     for bad in ('{"foo":"bar"}', '{}', '{"a":[1],"b":[2]}', '"text"'):
         with pytest.raises(ParseError):                          # unknown structure != "zero events"
             parser.parse_share_changes(J(bad))
