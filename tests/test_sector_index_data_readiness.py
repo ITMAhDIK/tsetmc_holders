@@ -119,7 +119,9 @@ def test_codal_page_count_supports_json_and_xml():
     assert _codal_page_count({"Page": 7}) == 7
     assert _codal_page_count('{"Page": 3, "Letters": []}') == 3
     assert _codal_page_count("<SearchReportListDto><Page>4</Page></SearchReportListDto>") == 4
-    assert _codal_page_count({"Letters": []}) == 1
+    assert _codal_page_count({"Letters": []}) is None
+    assert _codal_page_count({"Page": 0, "Letters": []}) is None
+    assert _codal_page_count({"Page": "not-a-number", "Letters": []}) is None
 
 
 def test_codal_xml_response_and_jalali_publication_date_are_parsed():
@@ -574,27 +576,37 @@ def test_invalid_later_page_is_evicted_and_does_not_erase_prior_notices(env):
         client.close()
 
 
-def test_page_one_request_failure_never_leaves_successful_summary(env):
+def test_page_one_request_failure_never_leaves_stale_successful_summary(env):
     cfg, repo, _unused, _fake = env
     ins = "12345678901234567"
     calls = []
+    fail = {"value": False}
 
     def handler(request):
         calls.append(int(request.url.params["PageNumber"]))
-        return httpx.Response(503, text="offline")
+        if fail["value"]:
+            return httpx.Response(503, text="offline")
+        return httpx.Response(200, text=_codal_json(1, [9150]))
 
     client = _paged_client(cfg, repo, handler)
     try:
+        initial = collect_dividend_notices(client, repo, cfg,
+                                           {"ins_code": ins, "symbol": "تست"},
+                                           lambda *a, **k: None)
+        assert initial["complete"] is True
+        assert _coverage(repo, ins, "summary")["status"] == "ok"
+        fail["value"] = True
         result = collect_dividend_notices(client, repo, cfg,
                                           {"ins_code": ins, "symbol": "تست"},
                                           lambda *a, **k: None)
-        assert calls == [1]
+        assert calls == [1, 1]
         assert result["status"] == "failed"
         assert result["complete"] is False
         assert result["partial"] is False
         assert _coverage(repo, ins, "page:1")["status"] == "failed"
         assert _coverage(repo, ins, "summary")["status"] == "failed"
         assert _coverage(repo, ins, "summary")["status"] != "ok"
+        assert _stored_notice_ids(repo, ins) == {"9150"}
     finally:
         client.close()
 
@@ -659,6 +671,40 @@ def test_missing_or_invalid_page_count_fails_closed_as_partial(env):
         assert _coverage(repo, ins, "page:1")["status"] == "ok"
         assert _coverage(repo, ins, "summary")["status"] == "partial"
         assert _stored_notice_ids(repo, ins) == {"9101"}
+    finally:
+        client.close()
+
+
+
+def test_page_two_failure_is_retried_and_later_run_completes_without_data_loss(env):
+    cfg, repo, _unused, _fake = env
+    ins = "12345678901234567"
+    calls = []
+    fail_second_page = {"value": True}
+
+    def handler(request):
+        page = int(request.url.params["PageNumber"])
+        calls.append(page)
+        if page == 2 and fail_second_page["value"]:
+            return httpx.Response(503, text="temporary CODAL failure")
+        return httpx.Response(200, text=_codal_json(2, [9200 + page]))
+
+    client = _paged_client(cfg, repo, handler)
+    try:
+        first = collect_dividend_notices(client, repo, cfg,
+                                         {"ins_code": ins, "symbol": "تست"},
+                                         lambda *a, **k: None)
+        assert first["partial"] is True
+        assert _stored_notice_ids(repo, ins) == {"9201"}
+        fail_second_page["value"] = False
+        second = collect_dividend_notices(client, repo, cfg,
+                                          {"ins_code": ins, "symbol": "تست"},
+                                          lambda *a, **k: None)
+        assert calls == [1, 2, 1, 2]
+        assert second["complete"] is True
+        assert _stored_notice_ids(repo, ins) == {"9201", "9202"}
+        assert _coverage(repo, ins, "page:2")["status"] == "ok"
+        assert _coverage(repo, ins, "summary")["status"] == "ok"
     finally:
         client.close()
 
