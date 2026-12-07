@@ -235,19 +235,19 @@ def build_workbook(repo: Repository, cfg: Config, company: dict) -> Workbook:
     issued_dates = sorted(set(count_by_date) | {p["date"] for p in price_rows})
     _write_table(wb, "issued_shares_history", SHARE_COUNT_COLUMNS, [
         [sym,_jal(day),day,
-         count_by_date[p["date"]]["total_shares"] if p["date"] in count_by_date else None,
-         count_by_date[p["date"]]["previous_total_shares"] if p["date"] in count_by_date else None,
-         count_by_date[p["date"]]["total_shares_change"] if p["date"] in count_by_date else None,
-         count_by_date[p["date"]]["basis"] if p["date"] in count_by_date else None,
-         ("missing_not_collected" if p["date"] not in count_by_date else
-          "unavailable" if not count_by_date[p["date"]]["data_available"] else
-          "sampled" if count_by_date[p["date"]]["basis"] == "bracketed_equal_samples" else "observed"),
-         bool(count_by_date[p["date"]]["data_available"]) if p["date"] in count_by_date else None,
-         count_by_date[p["date"]]["effective_date"] if p["date"] in count_by_date else None,
-         count_by_date[p["date"]]["source"] if p["date"] in count_by_date else None,
-         count_by_date[p["date"]]["source_url"] if p["date"] in count_by_date else None,
-         count_by_date[p["date"]]["retrieved_at"] if p["date"] in count_by_date else None,
-         count_by_date[p["date"]]["note"] if p["date"] in count_by_date else "No dated issued-share request/record for this exchange date"]
+         count_by_date[day]["total_shares"] if day in count_by_date else None,
+         count_by_date[day]["previous_total_shares"] if day in count_by_date else None,
+         count_by_date[day]["total_shares_change"] if day in count_by_date else None,
+         count_by_date[day]["basis"] if day in count_by_date else None,
+         ("missing_not_collected" if day not in count_by_date else
+          "unavailable" if not count_by_date[day]["data_available"] else
+          "sampled" if count_by_date[day]["basis"] == "bracketed_equal_samples" else "observed"),
+         bool(count_by_date[day]["data_available"]) if day in count_by_date else None,
+         count_by_date[day]["effective_date"] if day in count_by_date else None,
+         count_by_date[day]["source"] if day in count_by_date else None,
+         count_by_date[day]["source_url"] if day in count_by_date else None,
+         count_by_date[day]["retrieved_at"] if day in count_by_date else None,
+         count_by_date[day]["note"] if day in count_by_date else "No dated issued-share request/record for this exchange date"]
         for day in issued_dates])
 
     dividend_rows = repo.get_dividend_notices(ins)
