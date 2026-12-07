@@ -9,6 +9,7 @@ from collectors.industry import parse_instrument_classification
 from database.sqlite import connect
 from exporters.excel import build_workbook
 from providers.tsetmc.models import DailyPrice
+from providers.tsetmc.client import FetchResult
 from decimal import Decimal
 import datetime as dt
 
@@ -47,6 +48,41 @@ def test_codal_dividend_notice_parser_keeps_metadata_and_never_invents_dps_or_ex
     assert rows[0]["assembly_date"] is None
     assert rows[0]["verification_status"] == "notice_discovered"
 
+
+
+
+def test_dividend_collector_persists_explicit_excel_fields_from_codals_source(env):
+    cfg, repo, client, fake = env
+    company = {"ins_code": "12345678901234567", "symbol": "تست"}
+    search_payload = {"Letters": [{
+        "TracingNo": 987654, "Title": "تصمیمات مجمع در خصوص تقسیم سود نقدی",
+        "PublishDateTime": "۱۴۰۵/۰۴/۲۲ ۱۲:۲۶:۳۱",
+        "Url": "/Reports/Decision.aspx?LetterSerial=abc",
+        "ExcelUrl": "https://excel.codal.ir/service/Excel/GetAll/abc/0", "HasExcel": True,
+    }]}
+    html = """<html><table>
+      <tr><td>سود نقدی هر سهم (ریال)</td><td>۴۸۰</td></tr>
+      <tr><td>زمان جلسه</td><td>۱۴۰۵/۰۴/۱۱</td></tr>
+      <tr><td>تاریخ پرداخت سود</td><td>۱۴۰۵/۰۶/۰۱</td></tr>
+    </table></html>"""
+    def fake_get(url, **kwargs):
+        if "search.codal.ir" in url:
+            import json
+            return FetchResult(url, 200, json.dumps(search_payload, ensure_ascii=False), False)
+        if "excel.codal.ir" in url:
+            return FetchResult(url, 200, html, False)
+        return FetchResult(url, 404, None, False)
+    client.get = fake_get
+    result = collect_dividend_notices(client, repo, cfg, company, lambda *a, **k: None)
+    row = repo.get_dividend_notices(company["ins_code"])[0]
+    assert result["parsed_documents"] == 1
+    assert float(row["dps"]) == 480
+    assert row["assembly_date"] is not None
+    assert row["payment_date"] is not None
+    assert row["ex_date"] is None
+    assert row["approval_status"] == "assembly_decision_disclosed"
+    assert row["verification_status"] == "source_document_fields_extracted"
+    assert "parsed_evidence" in row["raw_json"]
 
 
 def test_codal_xml_response_and_jalali_publication_date_are_parsed():

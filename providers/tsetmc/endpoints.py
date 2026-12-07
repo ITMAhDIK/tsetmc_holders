@@ -35,7 +35,7 @@ ENDPOINTS: dict[str, EndpointInfo] = {e.name: e for e in [
     EndpointInfo("instrument_identity", "Instrument/GetInstrumentIdentity/{insCode}", "api", "recorded_sample",
                  "wrapper 'instrumentIdentity'; nested sector.cSecVal/lSecVal = industry code/name and subSector.cSoSecVal/lSoSecVal = sub-industry code/name. zTitad is not used as dated/current shares"),
     EndpointInfo("codal_dividend_search", "https://search.codal.ir/api/search/v2/q?Symbol={symbol}&PageNumber={page}", "external", "first_party_search_api",
-                 "CODAL website search API; notice metadata only, not verified DPS or Ex-date; not a documented stable public API."),
+                 "CODAL website search API; first-page notice discovery. Report fields are parsed separately from the official Excel export; Ex-date is not inferred. Not a documented stable public API."),
     EndpointInfo("codal_dividend_excel", "https://excel.codal.ir/service/Excel/GetAll/{letterSerial}/0", "external", "first_party_report_export",
                  "CODAL Excel report export; HTML tables for modern reports and legacy binary files for older reports. Parsed fields require explicit labels; unsupported payloads remain unverified."),
     EndpointInfo("instrument_info", "Instrument/GetInstrumentInfo/{insCode}", "api", "recorded_sample",
