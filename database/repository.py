@@ -89,6 +89,16 @@ class Repository:
                 (url, status, zlib.compress(raw, 6), utcnow(), hashlib.sha256(raw).hexdigest()),
             )
 
+    def cache_delete(self, url: str) -> None:
+        """Invalidate one HTTP response cache entry without touching source records.
+
+        Used when a non-empty HTTP 200 response cannot be parsed. The generic
+        HTTP client caches by URL before format-specific parsing, so callers
+        must be able to evict a malformed response and let the next run retry.
+        """
+        with self.conn:
+            self.conn.execute("DELETE FROM http_cache WHERE url=?", (url,))
+
     def log_fetch(self, *, symbol=None, ins_code=None, shareholder_ref=None, endpoint=None,
                   url=None, request_date=None, outcome: str, http_status=None, nbytes=None,
                   retry_count=0, from_cache=False, error=None) -> None:
