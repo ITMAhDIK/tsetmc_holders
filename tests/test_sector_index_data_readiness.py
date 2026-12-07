@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 import sqlite3
 
-from collectors.dividends import collect_dividend_notices, parse_codal_dividend_notices
+from collectors.dividends import collect_dividend_notices, parse_codal_dividend_notices, parse_codal_dividend_report_html
 from collectors.industry import parse_instrument_classification
 from database.sqlite import connect
 from exporters.excel import build_workbook
@@ -66,6 +66,22 @@ def test_codal_xml_response_and_jalali_publication_date_are_parsed():
     assert rows[0]["source_url"].startswith("https://codal.ir/Reports/Decision.aspx")
     assert rows[0]["dps"] is None
     assert "xml" in rows[0]["raw"]
+
+
+
+def test_codal_excel_table_extracts_only_explicit_dps_and_dates():
+    html = """<html><body><table>
+      <tr><td>سود نقدی هر سهم (ریال)</td><td>۴۸۰</td></tr>
+      <tr><td>زمان جلسه</td><td>۱۴۰۵/۰۴/۱۱</td></tr>
+      <tr><td>تاریخ پرداخت سود</td><td>۱۴۰۵/۰۶/۰۱</td></tr>
+      <tr><td>سود هر سهم (EPS)</td><td>۹۳۴</td></tr>
+    </table></body></html>"""
+    parsed = parse_codal_dividend_report_html(html)
+    assert parsed["dps"] == Decimal("480")
+    assert parsed["assembly_date"] is not None
+    assert parsed["payment_date"] is not None
+    assert parsed["ex_date"] is None
+    assert {e["field"] for e in parsed["evidence"]} == {"dps", "assembly_date", "payment_date"}
 
 
 def test_codal_failed_search_is_covered_and_not_retried_on_every_incremental_run(env):

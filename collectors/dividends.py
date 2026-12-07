@@ -1,13 +1,16 @@
-"""Discover dividend-related CODAL notices without fabricating event economics.
+"""Discover CODAL dividend notices and extract only explicit fields from official Excel tables.
 
-The CODAL search endpoint is the site's first-party search API. This collector stores
-notice metadata only. It deliberately does not infer DPS, Ex-date, assembly or payment
-dates from titles, TSETMC price adjustments, or unrelated dates in a notice header.
+No DPS, Ex-date, assembly or payment dates are inferred from titles, TSETMC price
+adjustments, or unrelated date fields. Unknown values remain NULL.
 """
 from __future__ import annotations
 
 import datetime as dt
 import json
+import re
+from decimal import Decimal, InvalidOperation
+from html.parser import HTMLParser
+from urllib.parse import urlparse
 import xml.etree.ElementTree as ET
 from urllib.parse import quote
 
@@ -94,14 +97,112 @@ def parse_codal_dividend_notices(payload) -> list[dict]:
         else:
             source_url = f"https://codal.ir/ReportList.aspx?LetterSerial={notice_id}"
         published = item.get("PublishDateTime") or item.get("publishDateTime") or item.get("PublishDate")
-        raw = {"xml": item.get("_raw_xml")} if item.get("_raw_xml") else item
+        raw = {"xml": item.get("_raw_xml"), "source_record": {k: v for k, v in item.items() if k != "_raw_xml"}} if item.get("_raw_xml") else item
+        excel_url = item.get("ExcelUrl") or item.get("excelUrl")
         out.append({
             "source_notice_id": notice_id, "title": title, "announcement_date": _date(published),
             "assembly_date": None, "ex_date": None, "payment_date": None, "dps": None,
-            "source_url": source_url, "approval_status": "not_verified",
+            "source_url": source_url, "excel_url": excel_url,
+            "has_excel": str(item.get("HasExcel", "")).lower() == "true" or item.get("HasExcel") is True,
+            "approval_status": "not_verified",
             "verification_status": "notice_discovered", "revision_of": None, "raw": raw,
         })
     return out
+
+
+class _TableRows(HTMLParser):
+    """Small stdlib-only HTML table reader; preserves row/cell boundaries."""
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.rows = []
+        self._row = None
+        self._cell = None
+
+    def handle_starttag(self, tag, attrs):
+        tag = tag.lower()
+        if tag == "tr":
+            self._row = []
+        elif tag in ("td", "th") and self._row is not None:
+            self._cell = []
+
+    def handle_data(self, data):
+        if self._cell is not None:
+            self._cell.append(data)
+
+    def handle_endtag(self, tag):
+        tag = tag.lower()
+        if tag in ("td", "th") and self._cell is not None:
+            self._row.append(" ".join(" ".join(self._cell).split()))
+            self._cell = None
+        elif tag == "tr" and self._row is not None:
+            if self._row:
+                self.rows.append(self._row)
+            self._row = None
+
+
+def _normalise_label(value: str) -> str:
+    return to_ascii_digits(value or "").replace("ي", "ی").replace("ك", "ک").replace("\u200c", " ").strip()
+
+
+def _cell_date(value: str) -> str | None:
+    match = re.search(r"\d{4}[/-]\d{1,2}[/-]\d{1,2}", to_ascii_digits(value or ""))
+    return _date(match.group(0)) if match else None
+
+
+def _cell_number(value: str) -> Decimal | None:
+    text = to_ascii_digits(value or "").replace("٬", "").replace(",", "").replace("،", "")
+    match = re.search(r"[-+]?\d+(?:\.\d+)?", text)
+    if not match:
+        return None
+    try:
+        return Decimal(match.group(0))
+    except InvalidOperation:
+        return None
+
+
+def parse_codal_dividend_report_html(html: str) -> dict:
+    """Extract DPS and named meeting/payment dates from explicit CODAL table labels.
+
+    This parser intentionally does not treat EPS as DPS and never calculates Ex-date.
+    """
+    parser = _TableRows()
+    parser.feed(html or "")
+    dps = assembly_date = payment_date = None
+    evidence = []
+    for row in parser.rows:
+        cells = [_normalise_label(cell) for cell in row]
+        joined = " | ".join(cells)
+        if any(label in joined for label in ("سود نقدی هر سهم", "سود تقسیمی هر سهم")):
+            for index, cell in enumerate(cells):
+                if "سود نقدی هر سهم" in cell or "سود تقسیمی هر سهم" in cell:
+                    candidates = cells[index + 1:] + [cell]
+                    dps = next((v for v in (_cell_number(x) for x in candidates) if v is not None), None)
+                    if dps is not None:
+                        evidence.append({"field": "dps", "row": row})
+                    break
+        if any(label in joined for label in ("زمان جلسه", "تاریخ برگزاری مجمع", "تاریخ تشکیل مجمع")):
+            assembly_date = next((v for v in (_cell_date(x) for x in cells) if v), assembly_date)
+            if assembly_date:
+                evidence.append({"field": "assembly_date", "row": row})
+        if any(label in joined for label in ("تاریخ پرداخت سود", "زمان بندی پرداخت سود", "زمان‌بندی پرداخت سود",
+                                              "تاریخ شروع پرداخت سود")):
+            payment_date = next((v for v in (_cell_date(x) for x in cells) if v), payment_date)
+            if payment_date:
+                evidence.append({"field": "payment_date", "row": row})
+    return {"dps": dps, "assembly_date": assembly_date, "payment_date": payment_date,
+            "ex_date": None, "evidence": evidence}
+
+
+def _excel_url(value: str | None) -> str | None:
+    if not value:
+        return None
+    if value.startswith("/"):
+        value = "https://excel.codal.ir" + value
+    elif value.startswith("service/"):
+        value = "https://excel.codal.ir/" + value
+    parsed = urlparse(value)
+    return value if parsed.scheme == "https" and parsed.hostname == "excel.codal.ir" else None
+
 
 def collect_dividend_notices(client: TsetmcClient, repo: Repository, cfg: Config,
                              company: dict, issue) -> dict:
@@ -141,6 +242,29 @@ def collect_dividend_notices(client: TsetmcClient, repo: Repository, cfg: Config
         issue("warning", "codal_dividend_search_failed", str(exc))
         return {"status": "failed", "records": 0}
     count = repo.upsert_dividend_notices(ins, rows)
+    parsed_documents = 0
+    for row in rows:
+        excel_url = _excel_url(row.get("excel_url")) if row.get("has_excel") else None
+        if not excel_url:
+            continue
+        try:
+            document = client.get(excel_url, endpoint="codal_dividend_excel", expect="text", cache="ttl",
+                                  symbol=symbol, ins_code=ins)
+            if not document.found:
+                continue
+            extracted = parse_codal_dividend_report_html(document.body)
+        except TsetmcError as exc:
+            issue("info", "codal_dividend_document_unavailable", str(exc))
+            continue
+        if not extracted["evidence"]:
+            continue
+        row.update({key: extracted[key] for key in ("dps", "assembly_date", "payment_date")})
+        row["verification_status"] = "source_document_fields_extracted"
+        if row.get("dps") is not None:
+            row["approval_status"] = "assembly_decision_disclosed"
+        row["raw"] = {**row["raw"], "excel_url": excel_url, "parsed_evidence": extracted["evidence"]}
+        repo.upsert_dividend_notices(ins, [row])
+        parsed_documents += 1
     repo.set_coverage(ins, "codal_dividend_search", "page:1", "ok", count,
-                      "first page only; notice metadata; DPS/Ex-date not parsed or inferred")
-    return {"status": "ok", "records": count, "url": url}
+                      f"first page only; {parsed_documents} report tables yielded explicit DPS/date fields; Ex-date never inferred")
+    return {"status": "ok", "records": count, "parsed_documents": parsed_documents, "url": url}
