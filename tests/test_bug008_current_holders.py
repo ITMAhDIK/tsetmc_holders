@@ -160,7 +160,7 @@ def test_ambiguous_record_is_not_arbitrarily_linked():
     rows, _ = build_xref(obs, names)
     by_source = {(r["source_scheme"], r["source_id"]): r for r in rows}
     record = by_source[(SCHEME_ONDATE, 24000099)]
-    assert record["status"] == "unlinked_record_id"
+    assert record["status"] == "ambiguous_not_linked"
     assert (record["canonical_scheme"], record["canonical_id"]) == (SCHEME_ONDATE, 24000099)
     assert not any(r["status"] == "inferred_exact_match" and r["canonical_id"] in (555003, 555004) for r in rows)
     # Both stable holders remain as themselves, neither merged into the other.

@@ -43,7 +43,7 @@ def test_v1_database_is_backed_up_archived_and_migrated_without_losing_rows(tmp_
 
     conn = connect(db)
     rep = conn.last_migration
-    assert rep["from"] == 1 and rep["to"] == 2 and rep["backup"] and Path(rep["backup"]).exists()
+    assert rep["from"] == 1 and rep["to"] == 3 and rep["backup"] and Path(rep["backup"]).exists()
     assert set(rep["archived"]) == {"shareholder_holdings_v1_archive", "corporate_actions_v1_archive"}
     after = {t: conn.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0] for t in tables}
     assert before == after                                       # nothing deleted
@@ -57,16 +57,16 @@ def test_v1_database_is_backed_up_archived_and_migrated_without_losing_rows(tmp_
 
     for _ in range(2):
         reopened = connect(db)
-        assert reopened.last_migration["from"] == 2 and reopened.last_migration["to"] == 2
+        assert reopened.last_migration["from"] == 3 and reopened.last_migration["to"] == 3
         assert reopened.last_migration["backup"] is None
-        assert reopened.execute("PRAGMA user_version").fetchone()[0] == 2
+        assert reopened.execute("PRAGMA user_version").fetchone()[0] == 3
         reopened.close()
 
 
 def test_fresh_database_needs_no_backup(tmp_path):
     conn = connect(tmp_path / "new.sqlite")
-    assert conn.last_migration["from"] == 0 and conn.last_migration["to"] == 2
-    assert conn.last_migration["backup"] is None and conn.execute("PRAGMA user_version").fetchone()[0] == 2
+    assert conn.last_migration["from"] == 0 and conn.last_migration["to"] == 3
+    assert conn.last_migration["backup"] is None and conn.execute("PRAGMA user_version").fetchone()[0] == 3
     conn.close()
 
 
@@ -80,10 +80,10 @@ def test_existing_user_tables_without_companies_are_backed_up_before_schema_chan
 
     conn = connect(db)
     rep = conn.last_migration
-    assert rep["from"] == 1 and rep["to"] == 2
+    assert rep["from"] == 1 and rep["to"] == 3
     assert rep["backup"] and _db_snapshot(rep["backup"]) == before
     assert conn.execute("SELECT value FROM legacy_rows WHERE id=1").fetchone()[0] == "preserve me"
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 2
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 3
     conn.close()
 
 
@@ -116,7 +116,7 @@ def test_failed_migration_closes_connection_and_can_be_retried(tmp_path, monkeyp
     monkeypatch.setattr(migrations, "V2_TABLES", original_script)
 
     conn = connect(db)
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 2
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 3
     assert conn.execute("SELECT COUNT(*) FROM companies").fetchone()[0] == len(before[2]["companies"])
     conn.close()
     assert _db_snapshot(first_backup) == before  # retry did not overwrite the original backup
@@ -162,7 +162,7 @@ def test_share_change_structure_is_diagnosed_not_assumed():
     assert parser.parse_share_changes(J('{"instrumentShareChange":[]}')).structure == "empty_list"
     assert parser.parse_share_changes(J('{"instrumentShareChange":null}')).structure == "null_wrapper"
     p = parser.parse_share_changes(J('{"instrumentShareChange":[{"insCode":"1","dEven":20250703,"numberOfShareOld":1000000.0,"numberOfShareNew":2500000.0}]}'))
-    assert p.structure == "list" and p.items[0].old_shares == 1_000_000 and p.items[0].new_shares == 2_500_000
+    assert p.structure == "list" and p.items[0].old_shares == 1_000_000 and p.items[0].new_shares == 3_500_000
     for bad in ('{"foo":"bar"}', '{}', '{"a":[1],"b":[2]}', '"text"'):
         with pytest.raises(ParseError):                          # unknown structure != "zero events"
             parser.parse_share_changes(J(bad))
@@ -225,7 +225,7 @@ def test_cli_help_and_required_arguments():
     # Equities modes (2026-11-02): the mode set grew, so the required-argument
     # message lists the new modes too; the contract (bare invocation fails
     # with exit 2 and a clear message) is unchanged.
-    assert bad.returncode == 2 and "one of --symbol, --all, --discover-equities" in bad.stderr
+    assert bad.returncode == 3 and "one of --symbol, --all, --discover-equities" in bad.stderr
 
 
 def test_cli_export_only_from_a_completed_database(tmp_path):

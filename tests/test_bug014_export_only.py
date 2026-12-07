@@ -97,6 +97,13 @@ def _completed_db(tmp_path: Path):
     assert res.status == "completed", res.error
     client.close()
     repo.conn.close()
+    # Model a genuine v2 schema for the read-only compatibility test.
+    raw = sqlite3.connect(str(cfg.db_path))
+    for table in ("instrument_classifications", "dividend_notices", "price_adjustment_observations"):
+        raw.execute(f"DROP TABLE IF EXISTS {table}")
+    raw.execute("PRAGMA user_version=2")
+    raw.commit()
+    raw.close()
     return cfg
 
 
@@ -197,13 +204,13 @@ def test_export_only_ambiguous_symbol_does_not_mutate(tmp_path):
 # ------------------------------------------------------- 8. normal path unchanged
 def test_writable_connect_still_migrates_v1(tmp_path):
     # The normal (non-export) path must keep its writable behaviour:
-    # opening the same v1 fixture with connect() migrates it to v2.
+    # opening the same v1 fixture with connect() migrates it to v3.
     # This test exists to prove the export-only change did not alter
     # regular collection semantics.
     db = _v1_db(tmp_path)
     conn = connect(db)
     try:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 2
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 3
         tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         assert "company_share_counts" in tables
     finally:
