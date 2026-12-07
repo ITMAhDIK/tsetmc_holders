@@ -355,10 +355,31 @@ class Repository:
         return len(rows)
 
     def get_price_adjustments(self, ins_code: str) -> list[dict]:
-        if not self.conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='price_adjustment_observations'").fetchone():
-            return []
-        return [dict(r) for r in self.conn.execute(
-            "SELECT * FROM price_adjustment_observations WHERE ins_code=? ORDER BY date",(ins_code,))]
+        # Prefer the new raw-observation table, but retain older price-adjustment
+        # records already stored in corporate_actions before schema v3.
+        rows = []
+        has_raw = self.conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='price_adjustment_observations'").fetchone()
+        if has_raw:
+            rows = [dict(r) for r in self.conn.execute(
+                "SELECT * FROM price_adjustment_observations WHERE ins_code=? ORDER BY date", (ins_code,))]
+        seen = {r["date"] for r in rows}
+        legacy = self.conn.execute(
+            """SELECT date, ratio, detail, source_url, source_endpoint, retrieved_at
+               FROM corporate_actions WHERE ins_code=? AND action_type='price_adjustment' ORDER BY date""",
+            (ins_code,)).fetchall()
+        for r in legacy:
+            if r["date"] in seen:
+                continue
+            rows.append({
+                "ins_code": ins_code, "date": r["date"], "p_closing_adjusted": None,
+                "p_closing_not_adjusted": None, "corporate_type_code": None,
+                "source_url": r["source_url"], "raw_json": None,
+                "retrieved_at": r["retrieved_at"], "legacy_ratio": r["ratio"],
+                "legacy_detail": r["detail"], "source_endpoint": r["source_endpoint"],
+            })
+            seen.add(r["date"])
+        return sorted(rows, key=lambda r: r["date"])
 
     def upsert_dividend_notices(self, ins_code: str, rows: list[dict]) -> int:
         if not rows: return 0
