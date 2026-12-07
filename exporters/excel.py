@@ -214,6 +214,67 @@ def build_workbook(repo: Repository, cfg: Config, company: dict) -> Workbook:
         err.append(["validation", i["severity"], i["symbol"], ref, None, i["date"], i["code"], i["message"], None, None, i["created_at"]])
     _write_table(wb, "errors", ERROR_COLUMNS, err)
 
+
+    # Sector-index source exports. These are direct projections of persisted source
+    # observations; no forward-fill, interpolation, or inferred dividend economics.
+    price_rows = repo.get_trading_days(ins)
+    PRICE_COLUMNS = ["symbol","date","date_gregorian","is_trading_day","p_closing","p_last","p_first",
+                     "p_min","p_max","p_yesterday","trades_count","volume","value","price_basis",
+                     "observation_status","source_url","retrieved_at"]
+    _write_table(wb, "prices", PRICE_COLUMNS, [
+        [sym,_jal(r["date"]),r["date"],bool(r["is_trading_day"]),r["p_closing"],r["p_last"],r["p_first"],
+         r["p_min"],r["p_max"],r["p_yesterday"],r["trades_count"],r["volume"],r["value"],
+         "pClosing (TSETMC official closing price)",
+         "observed" if r["is_trading_day"] else "no_trade_reference",r["source_url"],r["retrieved_at"]]
+        for r in price_rows])
+
+    count_by_date = {r["date"]: r for r in share_counts}
+    SHARE_COUNT_COLUMNS = ["symbol","date","date_gregorian","total_issued_shares","previous_total_issued_shares",
+                           "change","basis","observation_status","data_available","effective_date",
+                           "source","source_url","retrieved_at","note"]
+    _write_table(wb, "issued_shares_history", SHARE_COUNT_COLUMNS, [
+        [sym,_jal(p["date"]),p["date"],
+         count_by_date[p["date"]]["total_shares"] if p["date"] in count_by_date else None,
+         count_by_date[p["date"]]["previous_total_shares"] if p["date"] in count_by_date else None,
+         count_by_date[p["date"]]["total_shares_change"] if p["date"] in count_by_date else None,
+         count_by_date[p["date"]]["basis"] if p["date"] in count_by_date else None,
+         ("missing_not_collected" if p["date"] not in count_by_date else
+          "unavailable" if not count_by_date[p["date"]]["data_available"] else
+          "sampled" if count_by_date[p["date"]]["basis"] == "bracketed_equal_samples" else "observed"),
+         bool(count_by_date[p["date"]]["data_available"]) if p["date"] in count_by_date else None,
+         count_by_date[p["date"]]["effective_date"] if p["date"] in count_by_date else None,
+         count_by_date[p["date"]]["source"] if p["date"] in count_by_date else None,
+         count_by_date[p["date"]]["source_url"] if p["date"] in count_by_date else None,
+         count_by_date[p["date"]]["retrieved_at"] if p["date"] in count_by_date else None,
+         count_by_date[p["date"]]["note"] if p["date"] in count_by_date else "No dated issued-share request/record for this exchange date"]
+        for p in price_rows])
+
+    dividend_rows = repo.get_dividend_notices(ins)
+    DIVIDEND_COLUMNS = ["symbol","source_notice_id","title","announcement_date","assembly_date","ex_date",
+                        "payment_date","dps","approval_status","verification_status","revision_of",
+                        "source_url","raw_json","retrieved_at"]
+    _write_table(wb, "dividend_history", DIVIDEND_COLUMNS, [
+        [sym,r["source_notice_id"],r["title"],r["announcement_date"],r["assembly_date"],r["ex_date"],
+         r["payment_date"],r["dps"],r["approval_status"],r["verification_status"],r["revision_of"],
+         r["source_url"],r["raw_json"],r["retrieved_at"]] for r in dividend_rows])
+
+    adjustment_rows = repo.get_price_adjustments(ins)
+    ADJUSTMENT_COLUMNS = ["symbol","date","date_gregorian","p_closing_adjusted","p_closing_not_adjusted",
+                          "corporate_type_code","source_url","raw_json","retrieved_at"]
+    _write_table(wb, "price_adjustments", ADJUSTMENT_COLUMNS, [
+        [sym,_jal(r["date"]),r["date"],r["p_closing_adjusted"],r["p_closing_not_adjusted"],
+         r["corporate_type_code"],r["source_url"],r["raw_json"],r["retrieved_at"]] for r in adjustment_rows])
+
+    classification = repo.get_instrument_classification(ins)
+    CLASSIFICATION_COLUMNS = ["symbol","ins_code","industry_code_cSecVal","industry_name_lSecVal",
+                              "subindustry_code_cSoSecVal","subindustry_name_lSoSecVal",
+                              "source_endpoint","source_url","raw_json","retrieved_at"]
+    _write_table(wb, "instrument_metadata", CLASSIFICATION_COLUMNS, [[
+        sym,ins,classification["c_sec_val"],classification["l_sec_val"],classification["c_so_sec_val"],
+        classification["l_so_sec_val"],classification["source_endpoint"],classification["source_url"],
+        classification["raw_json"],classification["retrieved_at"]] if classification else
+        [[sym,ins,None,None,None,None,None,None,None,None]])
+
     prog = repo.get_progress(ins) or {}
     stats = json.loads(prog.get("detail") or "{}") if prog.get("status") == "completed" else {}
     obs_dates = [h["date"] for h in holdings if h["data_available"]]
@@ -225,7 +286,7 @@ def build_workbook(repo: Repository, cfg: Config, company: dict) -> Workbook:
         ("report_mode", (f"OFFLINE REPROCESS of {stats['imported_from']}: raw observations of an earlier live run were re-built with the corrected identity/"
                          "change/valuation logic; issued shares, price depth, share-change feed and fund data were NOT re-collected"
                          if stats.get("imported_from") else "LIVE collection by main.py")),
-        ("project", "TSETMC shareholder holdings history - Phase 1 data pipeline (schema v2)"),
+        ("project", "TSETMC shareholder holdings history - sector index data readiness (schema v3)"),
         ("generated_at_utc", utcnow()), ("symbol", sym), ("ins_code", ins), ("cisin", company.get("cisin")),
         ("company_name", company.get("name")), ("instrument_kind", company.get("instrument_kind")),
         ("current_issued_shares", company.get("total_shares_current")),
@@ -235,6 +296,16 @@ def build_workbook(repo: Repository, cfg: Config, company: dict) -> Workbook:
         ("coverage.holdings_first_date", min(obs_dates) if obs_dates else None),
         ("coverage.holdings_last_date", max(obs_dates) if obs_dates else None),
         ("coverage.price_first_date", min(prices) if prices else None), ("coverage.price_last_date", max(prices) if prices else None),
+        ("coverage.price_rows", len(price_rows)),
+        ("coverage.issued_shares_rows", len(share_counts)),
+        ("coverage.issued_shares_observed", sum(1 for r in share_counts if r["data_available"] and r["basis"] != "bracketed_equal_samples")),
+        ("coverage.issued_shares_sampled", sum(1 for r in share_counts if r["data_available"] and r["basis"] == "bracketed_equal_samples")),
+        ("coverage.issued_shares_unavailable", sum(1 for r in share_counts if not r["data_available"])),
+        ("coverage.issued_shares_missing_exchange_dates", sum(1 for p in price_rows if p["date"] not in count_by_date)),
+        ("coverage.dividend_notice_candidates", len(dividend_rows)),
+        ("coverage.dividend_verified_dps_rows", sum(1 for r in dividend_rows if r["dps"] is not None and r["verification_status"] == "verified")),
+        ("coverage.price_adjustment_rows", len(adjustment_rows)),
+        ("coverage.industry_classification_available", bool(classification and (classification["c_sec_val"] or classification["c_so_sec_val"]))),
         ("coverage.issued_shares_first_date", min(ok_counts) if ok_counts else None),
         ("coverage.issued_shares_last_date", max(ok_counts) if ok_counts else None),
         ("coverage.price_depth_check", company.get("price_depth_note") or "not performed in this report"),

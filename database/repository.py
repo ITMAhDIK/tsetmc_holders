@@ -333,6 +333,8 @@ class Repository:
                  row["source_endpoint"],row["source_url"],json.dumps(row.get("raw"),ensure_ascii=False,default=_json_default),utcnow()))
 
     def get_instrument_classification(self, ins_code: str) -> dict | None:
+        if not self.conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='instrument_classifications'").fetchone():
+            return None
         r = self.conn.execute("SELECT * FROM instrument_classifications WHERE ins_code=?",(ins_code,)).fetchone()
         return dict(r) if r else None
 
@@ -353,6 +355,8 @@ class Repository:
         return len(rows)
 
     def get_price_adjustments(self, ins_code: str) -> list[dict]:
+        if not self.conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='price_adjustment_observations'").fetchone():
+            return []
         return [dict(r) for r in self.conn.execute(
             "SELECT * FROM price_adjustment_observations WHERE ins_code=? ORDER BY date",(ins_code,))]
 
@@ -374,6 +378,8 @@ class Repository:
         return len(rows)
 
     def get_dividend_notices(self, ins_code: str) -> list[dict]:
+        if not self.conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='dividend_notices'").fetchone():
+            return []
         return [dict(r) for r in self.conn.execute(
             "SELECT * FROM dividend_notices WHERE ins_code=? ORDER BY announcement_date,source_notice_id",(ins_code,))]
 

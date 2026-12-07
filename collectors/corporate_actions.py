@@ -70,6 +70,9 @@ def collect_feed(client: TsetmcClient, repo: Repository, cfg: Config, company: d
             parsed = parser.parse_price_adjustments(loads_decimal(res.body))
             for idx, reason, raw in parsed.bad:
                 issue("warning", "bad_price_adjust_row", f"row {idx}: {reason}", raw=raw)
+            repo.upsert_price_adjustments(ins, [dict(date=p.date.isoformat(),
+                p_closing_adjusted=p.p_closing_adjusted, p_closing_not_adjusted=p.p_closing_not_adjusted,
+                corporate_type_code=p.corporate_type_code, raw=p.raw) for p in parsed.items], purl)
             for p in parsed.items:
                 ratio = (p.p_closing_adjusted / p.p_closing_not_adjusted
                          if p.p_closing_adjusted and p.p_closing_not_adjusted else None)
