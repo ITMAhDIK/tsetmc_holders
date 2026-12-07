@@ -1,115 +1,123 @@
-# Sector Index Data Readiness — Repository Audit
+# Sector Index Data Readiness — Implementation Status
 
-**Status:** Phase 0 audit only. This document is an initial, source-verified audit; it is not a claim that the repository is ready to supply Tloomberg's four sector indices.
+**Branch:** `feature/sector-index-data-readiness`  
+**Scope:** source acquisition, persistence, coverage and per-instrument Excel export only. No sector-index calculation, weighting, return methodology, API, or UI is implemented here.
 
-## Scope
+## Implemented
 
-This repository is responsible for collecting and preserving source data and exporting it. Sector index calculations, weighting, normalization, total-return calculations, backtesting, APIs, and Tloomberg UI remain out of scope.
+### Phase 1 — daily prices and issued shares
+The existing collectors remain the sole sources; no duplicate price collector was introduced.
 
-## Git isolation
+- `trading_days` is exported to `prices`, preserving all rows returned by TSETMC, including no-trade reference-price rows. Source URL and retrieval timestamp are included.
+- `company_share_counts` is exported to `issued_shares_history`. The sheet is built across the union of price-calendar dates and stored issued-share observation dates.
+- Each date is explicitly classified as `observed`, `sampled`, `unavailable`, or `missing_not_collected`. Sampled rows are identified only when the stored basis is `bracketed_equal_samples`.
+- No missing issued-share count is filled with a previous/current value.
 
-- Base branch: `main`
-- Base commit: `2385f8a8c7540002c0509409a5f60954627cf357`
-- Dedicated branch: `feature/sector-index-data-readiness`
-- The feature branch was created directly from the above main commit.
-- No changes were made to `main`; no merge was performed.
+### Phase 2 — industry classification
+A dedicated collector calls the existing TSETMC identity endpoint:
 
-## Verified current architecture
+`https://cdn.tsetmc.com/api/Instrument/GetInstrumentIdentity/{insCode}`
 
-The repository is a Python + SQLite pipeline with the following relevant components:
+| Source field | Stored field | Meaning |
+|---|---|---|
+| `sector.cSecVal` | `c_sec_val` | Industry code |
+| `sector.lSecVal` | `l_sec_val` | Industry name |
+| `subSector.cSoSecVal` | `c_so_sec_val` | Sub-industry code |
+| `subSector.lSoSecVal` | `l_so_sec_val` | Sub-industry name |
 
-| Concern | Existing implementation |
-|---|---|
-| CLI / orchestration | `main.py`, `collectors/pipeline.py` |
-| Daily prices | `collectors/prices.py`, TSETMC `ClosingPrice/GetClosingPriceDailyList/{insCode}/0` |
-| Issued-share observations | `collectors/total_shares.py`, TSETMC `Instrument/GetInstrumentHistory/{insCode}/{dEven}` |
-| Current instrument metadata | `collectors/companies.py`, `Instrument/GetInstrumentInfo/{insCode}` |
-| Share-change events and price adjustments | `collectors/corporate_actions.py` |
-| SQLite schema / migrations | `database/sqlite.py`, `database/migrations.py` |
-| Persistence | `database/repository.py` |
-| Workbook generation | `exporters/excel.py` |
-| TSETMC URL registry | `providers/tsetmc/endpoints.py` |
-| Parsing / models | `providers/tsetmc/parser.py`, `providers/tsetmc/models.py` |
+These are separate from `cgrValCot` / `flowTitle`, which describe market/board classification. Raw identity JSON, source endpoint, URL, and retrieval time are retained. The classification is exported in `instrument_metadata`.
 
-The existing schema migration target is version 2. Migration code documents additive schema changes and a pre-migration backup for existing databases.
+### Phase 3 — CODAL dividend notice discovery
+A dedicated collector queries the CODAL website's first-party search endpoint:
 
-## Dataset audit
+`https://search.codal.ir/api/search/v2/q`
 
-### Daily prices — partially available
+It stores dividend-related notice metadata (TracingNo, title, publication date when parseable, notice URL, and raw search-result JSON). Upserts are keyed by (instrument, source notice ID); existing notices are not deleted.
 
-- Existing table: `trading_days`.
-- Existing collector: `collectors/prices.py`.
-- Existing fields include Gregorian date, Jalali date, trading-day flag, OHLC-like price fields, previous price, trades, volume, value, source URL, and retrieval timestamp.
-- The collector validates the daily-price response and refuses to replace stored history when provable truncation is detected.
-- The current per-instrument workbook exporter does not yet expose a dedicated complete `prices` worksheet.
-- The repository documents `pClosing` as the default official closing-price field and `pDrCotVal` as the optional last-trade field.
+**Important boundary:** CODAL's search endpoint is not a documented stable public API. The implementation is a bounded first-page notice-discovery collector, not a verified dividend-event parser. It does not currently download/parse notice attachments or extract DPS, Ex-date, assembly date, or payment date. Those fields remain NULL. `approval_status=not_verified` and `verification_status=notice_discovered` are intentional. Corrected/revised notices with a distinct TracingNo are retained as separate source notices; no unverified revision relationship is inferred.
 
-### Issued shares — partially available
+The collector never derives Ex-date from assembly date and never infers DPS from price-adjustment ratios. A successful search with no matching notice means no matching notice was found on the requested page, not that no dividend occurred.
 
-- Existing table: `company_share_counts`.
-- Existing collector: `collectors/total_shares.py`.
-- Stored fields include observation date, total and previous shares, change, basis, availability flag, effective date, source, source URL, retrieval timestamp, and note.
-- The collector uses dated instrument-history observations and has adaptive/sampled behavior; therefore the resulting series must not be described as a complete daily issued-share history.
-- The existing workbook contains company/holding-oriented data, not the requested standalone `issued_shares_history` worksheet.
+### Phase 4 — price adjustments
+The existing `GetPriceAdjustList` collector now additionally stores every parsed row in `price_adjustment_observations`, including original raw JSON, source URL, adjusted/unadjusted closing values, corporate type code, and retrieval timestamp.
 
-### Industry classification — not yet verified as required
+The new `price_adjustments` worksheet is independent of `dividend_history` and the existing `corporate_actions` worksheet. Price-adjustment records are not treated as verified cash dividends. Existing corporate-action behavior and data are preserved; no capital-increase calculation methodology was added.
 
-- Current metadata/equity-universe structures include fields such as `flow_title` and `cgr_val_cot` used for market/board eligibility decisions.
-- The endpoint registry and current instrument-info model document current identity, issued shares, ETF fields, and board/classification evidence such as `flowTitle` and `cgrValCot`.
-- This audit has not verified the semantics, presence, or parser support for `cSecVal`, `lSecVal`, `cSoSecVal`, and `lSoSecVal`. They must not be treated as implemented until verified against authoritative response evidence.
-- Board/market classification must remain distinct from industry/subsector classification.
+### Phase 5 — workbook and pipeline integration
+The ordinary per-symbol collection pipeline now attempts existing price and issued-share collection, industry/sub-industry identity collection, bounded CODAL notice discovery, and the existing price-adjustment/corporate-action collection.
 
-### Cash dividends — missing
-
-- No dedicated dividend collector or persistent dividend-event table was identified in the inspected architecture.
-- The existing `ClosingPrice/GetPriceAdjustList/{insCode}` feed is collected as price-adjustment evidence and stored in the corporate-actions system under a separate source category.
-- The repository itself documents that price-adjustment rows may include dividends/rights and do not establish verified DPS or Ex-date.
-- No CODAL/issuer disclosure endpoint has yet been verified in this environment. No endpoint or field mapping is assumed.
-- Total-return inputs must therefore be considered unavailable/incomplete until dividend DPS and Ex-date evidence is collected and validated.
-
-### Price adjustments and corporate actions — partially available
-
-- Existing `corporate_actions` storage preserves event date/type, old/new share counts, ratio, source endpoint/URL, retrieval timestamp, verification status, and notes through the existing pipeline.
-- Price adjustments from `GetPriceAdjustList` are represented as `price_adjustment` records and explicitly do not change holder share counts.
-- A dedicated raw `price_adjustments` worksheet is not yet present in the existing workbook exporter.
-- The existing corporate-actions sheet should be preserved; unverified events must not be promoted to confirmed capital increases or dividends.
-
-## Current workbook
-
-The inspected exporter creates per-instrument workbooks with existing sheets including `company_history`, `shareholders`, `holdings_history`, `corporate_actions`, `reconciliation`, `data_gaps`, `errors`, and `metadata` (plus conditional identity/other-holdings sheets). It does not currently provide the four requested dedicated sheets:
-
+The workbook retains all existing worksheets and adds:
 - `prices`
 - `issued_shares_history`
 - `dividend_history`
 - `price_adjustments`
+- `instrument_metadata`
 
-The existing sheets and their columns must remain backward compatible.
+All new sheets are produced from persisted records, including in offline `--export-only` mode. Existing v2 databases remain exportable through the read-only path: new optional-sheet repository reads return empty results when the v3 tables are absent. Normal writable startup performs the additive migration.
 
-## Environment and verification limitations
+## Database migration
+Schema version is now **3**. The migration adds three tables and does not drop, truncate, or rewrite existing tables:
+- `instrument_classifications`
+- `dividend_notices`
+- `price_adjustment_observations`
 
-- Repository guidance states that live TSETMC access is unavailable from the build environment and that live endpoint shape changes must be checked using `tools/discover.py` from a suitable network.
-- The endpoint registry marks some feeds as `recorded_sample` and others as `documented`; neither label means the endpoint was verified live during this audit.
-- This audit did not execute the repository test suite or download live market history.
-- No historical coverage counts, instrument-level first/last dates, dividend coverage counts, or workbook validation counts are claimed here. These require executing against an actual database and representative instrument set.
+The existing migration backup behavior remains in place. The new tables use instrument/source identifiers as keys and retain raw source payloads.
 
-## Implementation plan
+## Workbook columns
 
-1. **Phase 1 — prices and issued shares:** add dedicated historical worksheets using the existing persisted source records; include provenance, price basis, availability/reliability status, and per-instrument coverage/gap reporting. Do not reconstruct prices from holdings and do not fabricate daily share counts.
-2. **Phase 2 — industry classification:** verify the official TSETMC metadata response and exact semantics of the four requested fields; extend existing instrument metadata additively and test parsing with captured fixtures.
-3. **Phase 3 — dividends:** investigate CODAL/issuer disclosure sources and verify structured access before implementing. Persist notice identity/revisions and distinguish verified event, verified zero, unavailable, and pending verification. Leave DPS/Ex-date unavailable when the source does not establish them.
-4. **Phase 4 — price adjustments/corporate actions:** export raw adjustment evidence independently and preserve existing corporate-action information.
-5. **Phase 5 — pipeline/export integration:** make collectors independently runnable, incremental, resumable, and non-blocking for unrelated collectors; extend workbook metadata and coverage reports.
-6. **Phase 6 — validation:** run focused mocked tests, then validate a workbook against a limited representative set using a real local database. Record exact coverage and unresolved gaps.
+### `prices`
+`symbol, date, date_gregorian, is_trading_day, p_closing, p_last, p_first, p_min, p_max, p_yesterday, trades_count, volume, value, price_basis, observation_status, source_url, retrieved_at`
 
-## Readiness conclusion
+### `issued_shares_history`
+`symbol, date, date_gregorian, total_issued_shares, previous_total_issued_shares, change, basis, observation_status, data_available, effective_date, source, source_url, retrieved_at, note`
 
-| Input | Current assessment |
-|---|---|
-| Historical daily prices | Partially available in SQLite; dedicated export and coverage report remain |
-| Historical issued shares | Partially available; adaptive/sampled observations require explicit reliability reporting and dedicated export |
-| Current industry/subindustry classification | Not verified for the requested fields |
-| Verified DPS + Ex-date history | Missing / not verified |
-| Raw price-adjustment evidence | Partially available in SQLite; dedicated export remains |
-| Corporate actions | Existing source data available; preserve verification distinctions |
+### `dividend_history`
+`symbol, source_notice_id, title, announcement_date, assembly_date, ex_date, payment_date, dps, approval_status, verification_status, revision_of, source_url, raw_json, retrieved_at`
 
-**Conclusion:** the current repository is not yet data-ready for all four Tloomberg sector-index variants. In particular, a total-return index cannot be declared ready without verified DPS and Ex-date coverage. This document records the audit baseline only; implementation phases remain open.
+### `price_adjustments`
+`symbol, date, date_gregorian, p_closing_adjusted, p_closing_not_adjusted, corporate_type_code, source_url, raw_json, retrieved_at`
+
+### `instrument_metadata`
+`symbol, ins_code, industry_code_cSecVal, industry_name_lSecVal, subindustry_code_cSoSecVal, subindustry_name_lSoSecVal, source_endpoint, source_url, raw_json, retrieved_at`
+
+The existing `company_history`, `shareholders`, `holdings_history`, `corporate_actions`, `reconciliation`, `data_gaps`, `errors`, and `metadata` sheets remain.
+
+## Data-quality reporting
+The existing `metadata` sheet now reports price row count and date coverage, issued-share observed/sampled/unavailable/missing counts, dividend notice candidates and verified DPS row count, price-adjustment count, and industry-classification availability. Counts are computed from the instrument's local database at export time; they are not hard-coded.
+
+## Phase 6 — tests and CI
+Focused tests are added in `tests/test_sector_index_data_readiness.py` for industry/sub-industry mapping, CODAL notice parsing and no fabricated event economics, additive v2-to-v3 migration, idempotent upserts/raw payload retention, and workbook sheets/statuses.
+
+A branch-specific GitHub Actions workflow runs the complete existing pytest suite plus the new tests on pushes and pull requests to this branch. CI results must be read from the workflow run; source commits alone do not constitute a passing test result.
+
+## Known limitations / remaining work
+1. **DPS and Ex-date are not yet extracted.** The current CODAL implementation discovers notices only. Full event extraction requires downloading and parsing the official notice attachment/body, handling amended/corrected disclosures, and validating the relevant table/field for each issuer/report format.
+2. **CODAL search pagination is currently bounded to page 1.** Historical notice coverage is therefore incomplete and must not be interpreted as a complete dividend history.
+3. **CODAL search is not a documented stable API.** Its schema and availability can change; failures are recorded in collection coverage and issues.
+4. **TSETMC live response validation has not been run from this environment.** Local test fixtures validate logic, not live service availability.
+5. **No production SQLite database was inspected or queried in this implementation session.** Therefore no real instrument count, date range, row count, or historical coverage statistic is claimed.
+6. **Issued-share history inherits the existing collector's sampling mode and endpoint limitations.** A row marked sampled is not a daily observation.
+7. **No sector index calculation or corporate-action adjustment methodology is included.**
+
+## Commands
+From the repository root:
+
+```bash
+python -m pip install -r requirements.txt
+
+# Normal collection (also runs classification + bounded CODAL notice discovery)
+python main.py --symbol فملی --update
+
+# Existing universe workflow
+python main.py --discover-equities
+python main.py --download-equities --update
+
+# Rebuild a workbook from the local database without network access
+python main.py --symbol فملی --export-only
+
+# Focused and complete tests
+python -m pytest tests/test_sector_index_data_readiness.py -q
+python -m pytest tests -q
+```
+
+For more complete dated issued-share coverage, use the existing `--total-shares-mode full` option where supported by the instrument/calendar and endpoint. Adaptive/bracketed observations remain labelled sampled.
