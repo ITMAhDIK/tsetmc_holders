@@ -13,6 +13,8 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 
 from collectors.companies import list_all_instruments, resolve_symbol
+from collectors.industry import collect_instrument_classification
+from collectors.dividends import collect_dividend_notices
 from collectors.corporate_actions import collect_feed, finalize_actions, to_corp_actions
 from collectors.fund import collect_fund
 from collectors.prices import collect_prices, cross_check_price_depth
@@ -313,6 +315,10 @@ class Pipeline:
             repo.set_progress(ins, sym, "issued_shares", "running", params)
             info = collect_instrument_info(self.client, repo, cfg, company, issue)
             company = repo.get_company(ins)
+            classification = collect_instrument_classification(self.client, repo, cfg, company, issue)
+            dividend_result = collect_dividend_notices(self.client, repo, cfg, company, issue)
+            stats["industry_classification_status"] = "available" if classification and (classification.get("c_sec_val") or classification.get("c_so_sec_val")) else "unavailable"
+            stats["codal_dividend_notice_search"] = dividend_result
             stats["current_issued_shares"] = info["total"] if info else None
             feed = collect_feed(self.client, repo, cfg, company, issue)
             stats.update(share_change_events=len(feed.changes), share_change_feed=feed.structure)
