@@ -232,8 +232,9 @@ def build_workbook(repo: Repository, cfg: Config, company: dict) -> Workbook:
     SHARE_COUNT_COLUMNS = ["symbol","date","date_gregorian","total_issued_shares","previous_total_issued_shares",
                            "change","basis","observation_status","data_available","effective_date",
                            "source","source_url","retrieved_at","note"]
+    issued_dates = sorted(set(count_by_date) | {p["date"] for p in price_rows})
     _write_table(wb, "issued_shares_history", SHARE_COUNT_COLUMNS, [
-        [sym,_jal(p["date"]),p["date"],
+        [sym,_jal(day),day,
          count_by_date[p["date"]]["total_shares"] if p["date"] in count_by_date else None,
          count_by_date[p["date"]]["previous_total_shares"] if p["date"] in count_by_date else None,
          count_by_date[p["date"]]["total_shares_change"] if p["date"] in count_by_date else None,
@@ -247,7 +248,7 @@ def build_workbook(repo: Repository, cfg: Config, company: dict) -> Workbook:
          count_by_date[p["date"]]["source_url"] if p["date"] in count_by_date else None,
          count_by_date[p["date"]]["retrieved_at"] if p["date"] in count_by_date else None,
          count_by_date[p["date"]]["note"] if p["date"] in count_by_date else "No dated issued-share request/record for this exchange date"]
-        for p in price_rows])
+        for day in issued_dates])
 
     dividend_rows = repo.get_dividend_notices(ins)
     DIVIDEND_COLUMNS = ["symbol","source_notice_id","title","announcement_date","assembly_date","ex_date",

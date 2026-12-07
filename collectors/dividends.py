@@ -71,12 +71,22 @@ def parse_codal_dividend_notices(payload) -> list[dict]:
 def collect_dividend_notices(client: TsetmcClient, repo: Repository, cfg: Config,
                              company: dict, issue) -> dict:
     symbol = company["symbol"]
+    ins = company["ins_code"]
+    # Reuse a recent search outcome, including a failed/404 outcome, for the cache TTL.
+    # This avoids repeating a blocked CODAL request on every local rebuild; force-refresh retries.
+    previous = repo.get_coverage(ins, "codal_dividend_search").get(("codal_dividend_search", "page:1"))
+    if previous and not cfg.force_refresh:
+        try:
+            updated = dt.datetime.strptime(previous["updated_at"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=dt.timezone.utc)
+            if (dt.datetime.now(dt.timezone.utc) - updated).total_seconds() < cfg.cache_ttl_s:
+                return {"status": "cached_coverage", "records": previous.get("rows") or 0}
+        except (TypeError, ValueError):
+            pass
     # One bounded first-page search per update. Existing notices are upserted, never deleted.
     url = (f"{CODAL_SEARCH_BASE}?Audited=true&AuditorRef=-1&Category=0&Childs=false&CompanyState=0"
            f"&CompanyType=0&Consolidatable=true&IsNotAudited=true&Length=100&LetterType=-1"
            f"&Mains=true&NotAudited=true&NotConsolidatable=true&PageNumber=1&Publisher=false"
            f"&Symbol={quote(symbol, safe='')}&TracingNo=-1&search=true")
-    ins = company["ins_code"]
     try:
         response = client.get(url, endpoint="codal_dividend_search", cache="ttl",
                               symbol=symbol, ins_code=ins)
