@@ -274,6 +274,8 @@ def collect_dividend_notices(client: TsetmcClient, repo: Repository, cfg: Config
     all_rows: dict[str, dict] = {}
     parsed_documents = 0
     total_pages = 1
+    reported_total_pages = 1
+    page_failure_status = None
     page_results = []
     for page in range(1, MAX_CODAL_DIVIDEND_PAGES + 1):
         url = page_url(page)
@@ -289,10 +291,12 @@ def collect_dividend_notices(client: TsetmcClient, repo: Repository, cfg: Config
                                   "CODAL search returned 404")
                 if page == 1:
                     return {"status": status, "records": 0}
+                page_failure_status = status
                 break
             page_rows = parse_codal_dividend_notices(response.body)
             if page == 1:
-                total_pages = min(_codal_page_count(response.body), MAX_CODAL_DIVIDEND_PAGES)
+                reported_total_pages = _codal_page_count(response.body)
+                total_pages = min(reported_total_pages, MAX_CODAL_DIVIDEND_PAGES)
             for row in page_rows:
                 all_rows[row["source_notice_id"]] = row
             page_results.append((page, len(page_rows)))
@@ -303,12 +307,14 @@ def collect_dividend_notices(client: TsetmcClient, repo: Repository, cfg: Config
             issue("warning", "codal_dividend_search_unparseable", str(exc))
             if page == 1:
                 return {"status": "unparseable", "records": 0}
+            page_failure_status = "unparseable"
             break
         except TsetmcError as exc:
             repo.set_coverage(ins, "codal_dividend_search", f"page:{page}", "failed", 0, str(exc)[:200])
             issue("warning", "codal_dividend_search_failed", str(exc))
             if page == 1:
                 return {"status": "failed", "records": 0}
+            page_failure_status = "failed"
             break
         if page >= total_pages:
             break
@@ -337,12 +343,15 @@ def collect_dividend_notices(client: TsetmcClient, repo: Repository, cfg: Config
         repo.upsert_dividend_notices(ins, [row])
         parsed_documents += 1
 
-    truncated = total_pages >= MAX_CODAL_DIVIDEND_PAGES
-    detail = (f"pages_collected={len(page_results)}; reported_pages={total_pages}; "
+    truncated = reported_total_pages > MAX_CODAL_DIVIDEND_PAGES
+    complete = len(page_results) >= total_pages and not truncated and page_failure_status is None
+    detail = (f"pages_collected={len(page_results)}; reported_pages={reported_total_pages}; "
               f"page_cap={MAX_CODAL_DIVIDEND_PAGES}; truncated_at_cap={str(truncated).lower()}; "
+              f"complete={str(complete).lower()}; page_failure={page_failure_status or 'none'}; "
               f"{parsed_documents} report tables yielded explicit DPS/date fields; Ex-date never inferred")
-    repo.set_coverage(ins, "codal_dividend_search", "page:1", "ok", count, detail)
-    return {"status": "ok", "records": count, "pages_collected": len(page_results),
-            "reported_pages": total_pages, "truncated": truncated,
+    repo.set_coverage(ins, "codal_dividend_search", "page:1", "ok" if complete else "partial", count, detail)
+    return {"status": "ok" if complete else "partial", "records": count,
+            "pages_collected": len(page_results), "reported_pages": reported_total_pages,
+            "complete": complete, "truncated": truncated, "page_failure": page_failure_status,
             "parsed_documents": parsed_documents, "url": page_url(1)}
 
