@@ -32,9 +32,11 @@ A dedicated collector queries the CODAL website's first-party search endpoint:
 
 `https://search.codal.ir/api/search/v2/q`
 
-It stores dividend-related notice metadata (TracingNo, title, publication date when parseable, notice URL, and raw search-result payload). The client requests JSON explicitly and accepts XML fallback; CODAL Jalali publication dates are normalized to Gregorian ISO dates. Search is filtered by the subject term سود and uses the correct CODAL period-length sentinel (Length=-1), not a page-size value. A three-second delay is applied before each uncached CODAL request to reduce rate-limit pressure. Upserts are keyed by (instrument, source notice ID); existing notices are not deleted.
+It stores dividend-related notice metadata (TracingNo, title, publication date, report URL, and raw search-result payload). The client requests JSON explicitly and accepts XML fallback; CODAL Jalali publication dates are normalized to Gregorian ISO dates. Search is filtered by the subject term سود and uses the correct CODAL period-length sentinel (Length=-1), not a page-size value. A three-second delay is applied before each uncached CODAL search request to reduce rate-limit pressure.
 
-**Important boundary:** CODAL's search endpoint is not a documented stable public API. The implementation is a bounded first-page notice-discovery collector, not a verified dividend-event parser. It does not currently download/parse notice attachments or extract DPS, Ex-date, assembly date, or payment date. Those fields remain NULL. `approval_status=not_verified` and `verification_status=notice_discovered` are intentional. Corrected/revised notices with a distinct TracingNo are retained as separate source notices; no unverified revision relationship is inferred.
+When a notice advertises an Excel export, the collector fetches the first-party CODAL Excel URL and parses HTML table rows using explicit labels only. It can extract DPS from labels such as `سود نقدی هر سهم` / `سود تقسیمی هر سهم`, assembly date from explicit meeting-date labels, and payment date from explicit payment-date labels. The matched source rows and Excel URL are retained in the raw payload. EPS labels are not treated as DPS. A parsed DPS is marked `assembly_decision_disclosed` / `source_document_fields_extracted`, not as a fully verified total-return event. Upserts are keyed by (instrument, source notice ID); existing notices are not deleted.
+
+**Important boundary:** CODAL's search endpoint is a first-party website API, but not a documented stable public API. Search is bounded to page 1; therefore the resulting notice list is not a complete historical dividend universe. The parser supports modern HTML Excel exports only. Legacy binary OLE2 Excel files and PDF/attachment formats are not parsed. If an explicit DPS/date label is absent or unrecognized, the field remains NULL. Ex-date is never inferred and remains NULL unless a future official source supplies an explicit Ex-date field. `approval_status=not_verified` and `verification_status=notice_discovered` remain the defaults; fields extracted from an official Excel report are marked `source_document_fields_extracted`, not fully verified. Corrected/revised notices with distinct TracingNo values are retained separately; the implementation does not infer a `revision_of` link when CODAL does not explicitly provide one.
 
 The collector never derives Ex-date from assembly date and never infers DPS from price-adjustment ratios. A successful search with no matching notice means no matching notice was found on the requested page, not that no dividend occurred.
 
@@ -83,7 +85,7 @@ The existing migration backup behavior remains in place. The new tables use inst
 The existing `company_history`, `shareholders`, `holdings_history`, `corporate_actions`, `reconciliation`, `data_gaps`, `errors`, and `metadata` sheets remain.
 
 ## Data-quality reporting
-The existing `metadata` sheet now reports price row count and date coverage, issued-share observed/sampled/unavailable/missing counts, dividend notice candidates and verified DPS row count, price-adjustment count, and industry-classification availability. Counts are computed from the instrument's local database at export time; they are not hard-coded.
+The existing `metadata` sheet now reports price row count and date coverage, issued-share observed/sampled/unavailable/missing counts, dividend notice candidates, extracted DPS/assembly/payment-date counts, Ex-date count, source-document parsing count, price-adjustment count, and industry-classification availability. Counts are computed from the instrument's local database at export time; they are not hard-coded.
 
 ## Phase 6 — tests and CI
 Focused tests are added in `tests/test_sector_index_data_readiness.py` for industry/sub-industry mapping, CODAL notice parsing and no fabricated event economics, additive v2-to-v3 migration, idempotent upserts/raw payload retention, and workbook sheets/statuses.
@@ -91,13 +93,14 @@ Focused tests are added in `tests/test_sector_index_data_readiness.py` for indus
 A branch-specific GitHub Actions workflow runs the complete existing pytest suite plus the new tests on pushes and pull requests to this branch. CI results must be read from the workflow run; source commits alone do not constitute a passing test result.
 
 ## Known limitations / remaining work
-1. **DPS and Ex-date are not yet extracted.** The current CODAL implementation discovers notices only. Full event extraction requires downloading and parsing the official notice attachment/body, handling amended/corrected disclosures, and validating the relevant table/field for each issuer/report format.
-2. **CODAL search pagination is currently bounded to page 1.** Historical notice coverage is therefore incomplete and must not be interpreted as a complete dividend history.
-3. **CODAL search is not a documented stable API.** Its schema and availability can change; failures are recorded in collection coverage and issues.
-4. **TSETMC live response validation has not been run from this environment.** Local test fixtures validate logic, not live service availability.
-5. **No production SQLite database was inspected or queried in this implementation session.** Therefore no real instrument count, date range, row count, or historical coverage statistic is claimed.
-6. **Issued-share history inherits the existing collector's sampling mode and endpoint limitations.** A row marked sampled is not a daily observation.
-7. **No sector index calculation or corporate-action adjustment methodology is included.**
+1. **Ex-date remains unavailable.** The collector deliberately does not infer it from assembly date or price-adjustment records. A future official source with an explicit Ex-date is required.
+2. **Dividend coverage is incomplete.** CODAL search is limited to the first result page per instrument; pagination and historical completeness are not claimed.
+3. **Report-format coverage is partial.** Modern HTML Excel tables with recognized explicit labels can yield DPS, assembly date, and payment date. Legacy binary Excel, PDF, and other attachment formats are not parsed; unsupported or unrecognized layouts remain NULL.
+4. **CODAL search is not a documented stable API.** Its schema and availability can change; failures are recorded in collection coverage and issues. CODAL is geo-restricted and rate-limited; use an Iran-based egress route for production collection.
+5. **TSETMC live response validation has not been run from this environment.** Local test fixtures validate logic, not live service availability.
+6. **No production SQLite database was inspected or queried in this implementation session.** Therefore no real instrument count, date range, row count, or historical coverage statistic is claimed.
+7. **Issued-share history inherits the existing collector's sampling mode and endpoint limitations.** A row marked sampled is not a daily observation.
+8. **No sector index calculation or corporate-action adjustment methodology is included.**
 
 ## Commands
 From the repository root:
