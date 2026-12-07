@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 import sqlite3
 
-from collectors.dividends import collect_dividend_notices, parse_codal_dividend_notices, parse_codal_dividend_report_html
+from collectors.dividends import collect_dividend_notices, parse_codal_dividend_notices, parse_codal_dividend_report_html, _codal_page_count
 from collectors.industry import parse_instrument_classification
 from database.sqlite import connect
 from exporters.excel import build_workbook
@@ -83,6 +83,43 @@ def test_dividend_collector_persists_explicit_excel_fields_from_codals_source(en
     assert row["approval_status"] == "assembly_decision_disclosed"
     assert row["verification_status"] == "source_document_fields_extracted"
     assert "parsed_evidence" in row["raw_json"]
+
+
+
+def test_codal_collector_walks_all_reported_pages_and_persists_each_notice(env):
+    cfg, repo, client, fake = env
+    company = {"ins_code": "12345678901234567", "symbol": "تست"}
+    requested_pages = []
+    def fake_get(url, **kwargs):
+        import re
+        page = int(re.search(r"PageNumber=(\\d+)", url).group(1))
+        requested_pages.append(page)
+        payload = {
+            "Page": 2,
+            "Letters": [{
+                "TracingNo": 7000 + page,
+                "Title": "تصمیمات مجمع در خصوص تقسیم سود نقدی",
+                "PublishDateTime": "۱۴۰۵/۰۴/۲۲ ۱۲:۲۶:۳۱",
+                "Url": f"/Reports/{7000 + page}",
+                "HasExcel": False,
+            }],
+        }
+        return FetchResult(url, 200, json.dumps(payload, ensure_ascii=False), False)
+    client.get = fake_get
+    result = collect_dividend_notices(client, repo, cfg, company, lambda *a, **k: None)
+    notices = repo.get_dividend_notices(company["ins_code"])
+    assert requested_pages == [1, 2]
+    assert result["pages_collected"] == 2
+    assert result["reported_pages"] == 2
+    assert result["truncated"] is False
+    assert {row["source_notice_id"] for row in notices} == {"7001", "7002"}
+
+
+def test_codal_page_count_supports_json_and_xml():
+    assert _codal_page_count({"Page": 7}) == 7
+    assert _codal_page_count('{"Page": 3, "Letters": []}') == 3
+    assert _codal_page_count("<SearchReportListDto><Page>4</Page></SearchReportListDto>") == 4
+    assert _codal_page_count({"Letters": []}) == 1
 
 
 def test_codal_xml_response_and_jalali_publication_date_are_parsed():
