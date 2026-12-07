@@ -225,7 +225,7 @@ def test_cli_help_and_required_arguments():
     # Equities modes (2026-11-02): the mode set grew, so the required-argument
     # message lists the new modes too; the contract (bare invocation fails
     # with exit 2 and a clear message) is unchanged.
-    assert bad.returncode == 3 and "one of --symbol, --all, --discover-equities" in bad.stderr
+    assert bad.returncode == 2 and "one of --symbol, --all, --discover-equities" in bad.stderr
 
 
 def test_cli_export_only_from_a_completed_database(tmp_path):
