@@ -8,13 +8,15 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import xml.etree.ElementTree as ET
 from urllib.parse import quote
 
 from config import Config
 from database.repository import Repository
 from providers.tsetmc.client import TsetmcClient
 from providers.tsetmc.models import ParseError, TsetmcError
-from utils.numbers import loads_decimal
+from utils.dates import parse_user_date
+from utils.text import to_ascii_digits
 
 CODAL_SEARCH_BASE = "https://search.codal.ir/api/search/v2/q"
 DIVIDEND_TERMS = ("سود نقدی", "تقسیم سود", "پرداخت سود", "مصوبات مجمع", "تصمیمات مجمع")
@@ -23,22 +25,55 @@ DIVIDEND_TERMS = ("سود نقدی", "تقسیم سود", "پرداخت سود",
 def _date(value):
     if not value:
         return None
-    text = str(value).strip()
+    text = to_ascii_digits(str(value).strip())
+    # CODAL publication dates are Jalali YYYY/MM/DD HH:MM:SS.
+    date_part = text.replace("T", " ").split()[0]
     try:
-        return dt.datetime.fromisoformat(text.replace("Z", "+00:00")).date().isoformat()
+        return parse_user_date(date_part).isoformat()
     except ValueError:
-        try:
-            return dt.date.fromisoformat(text[:10]).isoformat()
-        except ValueError:
-            return None
+        return None
+
+
+def _codal_letters(payload) -> list[dict]:
+    if isinstance(payload, dict) and isinstance(payload.get("Letters"), list):
+        return payload["Letters"]
+    if isinstance(payload, bytes):
+        payload = payload.decode("utf-8-sig", errors="replace")
+    if not isinstance(payload, str):
+        raise ParseError("CODAL search: expected JSON object or XML response")
+    try:
+        parsed = json.loads(payload)
+    except ValueError:
+        parsed = None
+    if isinstance(parsed, dict) and isinstance(parsed.get("Letters"), list):
+        return parsed["Letters"]
+    try:
+        root = ET.fromstring(payload)
+    except ET.ParseError as exc:
+        raise ParseError(f"CODAL search: unrecognised JSON/XML response: {exc}") from exc
+    letters = []
+    for element in root.iter():
+        if element.tag.rsplit("}", 1)[-1] != "CodalLetterHeaderDto":
+            continue
+        row = {}
+        for child in element.iter():
+            if child is element:
+                continue
+            key = child.tag.rsplit("}", 1)[-1]
+            if len(child) == 0 and child.text is not None:
+                row[key] = child.text
+        row["_raw_xml"] = ET.tostring(element, encoding="unicode")
+        letters.append(row)
+    if not letters:
+        raise ParseError("CODAL XML search response contains no CodalLetterHeaderDto records")
+    return letters
 
 
 def parse_codal_dividend_notices(payload) -> list[dict]:
-    """Parse CODAL search JSON; only title-matched notices are considered candidates."""
-    if not isinstance(payload, dict) or not isinstance(payload.get("Letters"), list):
-        raise ParseError("CODAL search: expected JSON object with Letters array")
+    """Parse CODAL search JSON/XML; retain only dividend-related notice metadata."""
+    letters = _codal_letters(payload)
     out, seen = [], set()
-    for item in payload["Letters"]:
+    for item in letters:
         if not isinstance(item, dict):
             continue
         title = str(item.get("Title") or "").strip()
@@ -59,14 +94,14 @@ def parse_codal_dividend_notices(payload) -> list[dict]:
         else:
             source_url = f"https://codal.ir/ReportList.aspx?LetterSerial={notice_id}"
         published = item.get("PublishDateTime") or item.get("publishDateTime") or item.get("PublishDate")
+        raw = {"xml": item.get("_raw_xml")} if item.get("_raw_xml") else item
         out.append({
             "source_notice_id": notice_id, "title": title, "announcement_date": _date(published),
             "assembly_date": None, "ex_date": None, "payment_date": None, "dps": None,
             "source_url": source_url, "approval_status": "not_verified",
-            "verification_status": "notice_discovered", "revision_of": None, "raw": item,
+            "verification_status": "notice_discovered", "revision_of": None, "raw": raw,
         })
     return out
-
 
 def collect_dividend_notices(client: TsetmcClient, repo: Repository, cfg: Config,
                              company: dict, issue) -> dict:
@@ -83,18 +118,17 @@ def collect_dividend_notices(client: TsetmcClient, repo: Repository, cfg: Config
         except (TypeError, ValueError):
             pass
     # One bounded first-page search per update. Existing notices are upserted, never deleted.
-    url = (f"{CODAL_SEARCH_BASE}?Audited=true&AuditorRef=-1&Category=0&Childs=false&CompanyState=0"
-           f"&CompanyType=0&Consolidatable=true&IsNotAudited=true&Length=100&LetterType=-1"
+    url = (f"{CODAL_SEARCH_BASE}?Audited=true&AuditorRef=-1&Category=-1&Childs=true&CompanyState=-1"
+           f"&CompanyType=-1&Consolidatable=true&IsNotAudited=false&Length=-1&LetterType=-1"
            f"&Mains=true&NotAudited=true&NotConsolidatable=true&PageNumber=1&Publisher=false"
            f"&Symbol={quote(symbol, safe='')}&TracingNo=-1&search=true")
     try:
-        response = client.get(url, endpoint="codal_dividend_search", cache="ttl",
+        response = client.get(url, endpoint="codal_dividend_search", expect="text", cache="ttl",
                               symbol=symbol, ins_code=ins)
         if not response.found:
             repo.set_coverage(ins, "codal_dividend_search", "page:1", "not_found", 0, "CODAL search returned 404")
             return {"status": "not_found", "records": 0}
-        payload = loads_decimal(response.body)
-        rows = parse_codal_dividend_notices(payload)
+        rows = parse_codal_dividend_notices(response.body)
     except ParseError as exc:
         repo.set_coverage(ins, "codal_dividend_search", "page:1", "unparseable", 0, str(exc)[:200])
         issue("warning", "codal_dividend_search_unparseable", str(exc))

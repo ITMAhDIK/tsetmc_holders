@@ -48,6 +48,26 @@ def test_codal_dividend_notice_parser_keeps_metadata_and_never_invents_dps_or_ex
     assert rows[0]["verification_status"] == "notice_discovered"
 
 
+
+def test_codal_xml_response_and_jalali_publication_date_are_parsed():
+    xml = """<?xml version="1.0" encoding="utf-8"?>
+    <SearchReportListDto>
+      <CodalLetterHeaderDto>
+        <TracingNo>1563609</TracingNo>
+        <Title>تصمیمات مجمع عمومی عادی سالیانه در خصوص تقسیم سود نقدی</Title>
+        <PublishDateTime>۱۴۰۵/۰۴/۲۲ ۱۲:۲۶:۳۱</PublishDateTime>
+        <Url>/Reports/Decision.aspx?LetterSerial=abc%3d%3d</Url>
+      </CodalLetterHeaderDto>
+    </SearchReportListDto>"""
+    rows = parse_codal_dividend_notices(xml)
+    assert len(rows) == 1
+    assert rows[0]["source_notice_id"] == "1563609"
+    assert rows[0]["announcement_date"] is not None
+    assert rows[0]["source_url"].startswith("https://codal.ir/Reports/Decision.aspx")
+    assert rows[0]["dps"] is None
+    assert "xml" in rows[0]["raw"]
+
+
 def test_codal_failed_search_is_covered_and_not_retried_on_every_incremental_run(env):
     cfg, repo, client, fake = env
     company = {"ins_code": "12345678901234567", "symbol": "تست"}
