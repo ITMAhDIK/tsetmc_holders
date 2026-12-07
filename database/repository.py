@@ -318,6 +318,65 @@ class Repository:
             "SELECT * FROM trading_days WHERE ins_code=? ORDER BY date", (ins_code,)).fetchall()
         return [dict(r) for r in rows]
 
+
+    # ------------------------------------------------ sector-index source datasets
+    def upsert_instrument_classification(self, ins_code: str, row: dict) -> None:
+        with self.conn:
+            self.conn.execute(
+                """INSERT INTO instrument_classifications(ins_code,c_sec_val,l_sec_val,c_so_sec_val,l_so_sec_val,
+                   source_endpoint,source_url,raw_json,retrieved_at) VALUES (?,?,?,?,?,?,?,?,?)
+                   ON CONFLICT(ins_code) DO UPDATE SET c_sec_val=excluded.c_sec_val,l_sec_val=excluded.l_sec_val,
+                   c_so_sec_val=excluded.c_so_sec_val,l_so_sec_val=excluded.l_so_sec_val,
+                   source_endpoint=excluded.source_endpoint,source_url=excluded.source_url,
+                   raw_json=excluded.raw_json,retrieved_at=excluded.retrieved_at""",
+                (ins_code,row.get("c_sec_val"),row.get("l_sec_val"),row.get("c_so_sec_val"),row.get("l_so_sec_val"),
+                 row["source_endpoint"],row["source_url"],json.dumps(row.get("raw"),ensure_ascii=False,default=_json_default),utcnow()))
+
+    def get_instrument_classification(self, ins_code: str) -> dict | None:
+        r = self.conn.execute("SELECT * FROM instrument_classifications WHERE ins_code=?",(ins_code,)).fetchone()
+        return dict(r) if r else None
+
+    def upsert_price_adjustments(self, ins_code: str, rows: list[dict], source_url: str) -> int:
+        if not rows: return 0
+        with self.conn:
+            for row in rows:
+                self.conn.execute(
+                    """INSERT INTO price_adjustment_observations(ins_code,date,p_closing_adjusted,
+                       p_closing_not_adjusted,corporate_type_code,source_url,raw_json,retrieved_at)
+                       VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(ins_code,date) DO UPDATE SET
+                       p_closing_adjusted=excluded.p_closing_adjusted,p_closing_not_adjusted=excluded.p_closing_not_adjusted,
+                       corporate_type_code=excluded.corporate_type_code,source_url=excluded.source_url,
+                       raw_json=excluded.raw_json,retrieved_at=excluded.retrieved_at""",
+                    (ins_code,row["date"],db_num(row.get("p_closing_adjusted")),db_num(row.get("p_closing_not_adjusted")),
+                     str(row.get("corporate_type_code")) if row.get("corporate_type_code") is not None else None,
+                     source_url,json.dumps(row.get("raw",{}),ensure_ascii=False,default=_json_default),utcnow()))
+        return len(rows)
+
+    def get_price_adjustments(self, ins_code: str) -> list[dict]:
+        return [dict(r) for r in self.conn.execute(
+            "SELECT * FROM price_adjustment_observations WHERE ins_code=? ORDER BY date",(ins_code,))]
+
+    def upsert_dividend_notices(self, ins_code: str, rows: list[dict]) -> int:
+        if not rows: return 0
+        with self.conn:
+            for row in rows:
+                self.conn.execute(
+                    """INSERT INTO dividend_notices(ins_code,source_notice_id,title,announcement_date,
+                       assembly_date,ex_date,payment_date,dps,source_url,approval_status,verification_status,
+                       revision_of,raw_json,retrieved_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                       ON CONFLICT(ins_code,source_notice_id) DO UPDATE SET title=excluded.title,
+                       announcement_date=excluded.announcement_date,source_url=excluded.source_url,
+                       raw_json=excluded.raw_json,retrieved_at=excluded.retrieved_at""",
+                    (ins_code,row["source_notice_id"],row["title"],row.get("announcement_date"),row.get("assembly_date"),
+                     row.get("ex_date"),row.get("payment_date"),db_num(row.get("dps")),row["source_url"],
+                     row.get("approval_status","not_verified"),row.get("verification_status","notice_discovered"),
+                     row.get("revision_of"),json.dumps(row.get("raw",{}),ensure_ascii=False,default=_json_default),utcnow()))
+        return len(rows)
+
+    def get_dividend_notices(self, ins_code: str) -> list[dict]:
+        return [dict(r) for r in self.conn.execute(
+            "SELECT * FROM dividend_notices WHERE ins_code=? ORDER BY announcement_date,source_notice_id",(ins_code,))]
+
     # -------------------------------------------------------- corporate actions
     def replace_corporate_actions(self, ins_code: str, actions: list[dict]) -> None:
         with self.conn:

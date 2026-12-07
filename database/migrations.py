@@ -12,7 +12,7 @@ import datetime as dt
 import sqlite3
 from pathlib import Path
 
-TARGET_VERSION = 2
+TARGET_VERSION = 3
 
 V2_TABLES = """
 CREATE TABLE IF NOT EXISTS source_observations (
@@ -140,6 +140,28 @@ V2_COLUMNS = {
 }
 
 
+
+V3_TABLES = """
+CREATE TABLE IF NOT EXISTS instrument_classifications (
+ ins_code TEXT PRIMARY KEY, c_sec_val TEXT, l_sec_val TEXT, c_so_sec_val TEXT, l_so_sec_val TEXT,
+ source_endpoint TEXT NOT NULL, source_url TEXT NOT NULL, raw_json TEXT, retrieved_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_instrument_classifications_sector ON instrument_classifications(c_sec_val,c_so_sec_val);
+CREATE TABLE IF NOT EXISTS dividend_notices (
+ ins_code TEXT NOT NULL, source_notice_id TEXT NOT NULL, title TEXT NOT NULL, announcement_date TEXT,
+ assembly_date TEXT, ex_date TEXT, payment_date TEXT, dps NUMERIC, source_url TEXT NOT NULL,
+ approval_status TEXT NOT NULL DEFAULT 'not_verified',
+ verification_status TEXT NOT NULL DEFAULT 'notice_discovered', revision_of TEXT, raw_json TEXT, retrieved_at TEXT NOT NULL,
+ PRIMARY KEY(ins_code,source_notice_id)
+);
+CREATE INDEX IF NOT EXISTS idx_dividend_notices_date ON dividend_notices(ins_code,announcement_date);
+CREATE TABLE IF NOT EXISTS price_adjustment_observations (
+ ins_code TEXT NOT NULL, date TEXT NOT NULL, p_closing_adjusted NUMERIC, p_closing_not_adjusted NUMERIC,
+ corporate_type_code TEXT, source_url TEXT NOT NULL, raw_json TEXT NOT NULL, retrieved_at TEXT NOT NULL,
+ PRIMARY KEY(ins_code,date)
+);
+"""
+
 def _columns(conn: sqlite3.Connection, table: str) -> set[str]:
     return {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}
 
@@ -199,5 +221,6 @@ def migrate(conn: sqlite3.Connection, path: str | Path, existing_db: bool,
             for name, ddl in cols:
                 if name not in have:
                     conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}")
+        conn.executescript(V3_TABLES)
         conn.execute(f"PRAGMA user_version={TARGET_VERSION}")
     return report

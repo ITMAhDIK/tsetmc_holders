@@ -65,6 +65,7 @@ class PriceAdjustment:
     p_closing_adjusted: Decimal | None
     p_closing_not_adjusted: Decimal | None
     corporate_type_code: Any
+    raw: dict = field(default_factory=dict, compare=False, hash=False)
 
 
 @dataclass(frozen=True)

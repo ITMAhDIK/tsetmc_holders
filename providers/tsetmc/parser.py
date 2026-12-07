@@ -111,7 +111,7 @@ def parse_price_adjustments(obj: Any) -> Parsed:
             continue
         items.append(PriceAdjustment(day, to_decimal(d.get("pClosing")),
                                      to_decimal(d.get("pClosingNotAdjusted")),
-                                     d.get("corporateTypeCode")))
+                                     d.get("corporateTypeCode"), d))
     return Parsed(items, bad)
 
 
