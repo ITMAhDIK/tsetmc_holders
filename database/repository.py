@@ -375,7 +375,7 @@ class Repository:
                 "SELECT * FROM price_adjustment_observations WHERE ins_code=? ORDER BY date", (ins_code,))]
         seen = {r["date"] for r in rows}
         legacy = self.conn.execute(
-            """SELECT date, ratio, detail, source_url, source_endpoint, retrieved_at
+            """SELECT date, ratio, detail, source_url, source_endpoint, retrieved_at, verification_status
                FROM corporate_actions WHERE ins_code=? AND action_type='price_adjustment' ORDER BY date""",
             (ins_code,)).fetchall()
         for r in legacy:
@@ -387,6 +387,7 @@ class Repository:
                 "source_url": r["source_url"], "raw_json": None,
                 "retrieved_at": r["retrieved_at"], "legacy_ratio": r["ratio"],
                 "legacy_detail": r["detail"], "source_endpoint": r["source_endpoint"],
+                "verification_status": r["verification_status"],
             })
             seen.add(r["date"])
         return sorted(rows, key=lambda r: r["date"])
@@ -405,13 +406,13 @@ class Repository:
                        ex_date=COALESCE(excluded.ex_date,dividend_notices.ex_date),
                        payment_date=COALESCE(excluded.payment_date,dividend_notices.payment_date),
                        dps=COALESCE(excluded.dps,dividend_notices.dps),
-                       approval_status=CASE WHEN excluded.approval_status<>'not_verified' THEN excluded.approval_status ELSE dividend_notices.approval_status END,
+                       approval_status=CASE WHEN excluded.approval_status<>'unverified' THEN excluded.approval_status ELSE dividend_notices.approval_status END,
                        verification_status=CASE WHEN excluded.verification_status<>'notice_discovered' THEN excluded.verification_status ELSE dividend_notices.verification_status END,
                        revision_of=COALESCE(excluded.revision_of,dividend_notices.revision_of),
                        source_url=excluded.source_url,raw_json=excluded.raw_json,retrieved_at=excluded.retrieved_at""",
                     (ins_code,row["source_notice_id"],row["title"],row.get("announcement_date"),row.get("assembly_date"),
                      row.get("ex_date"),row.get("payment_date"),db_num(row.get("dps")),row["source_url"],
-                     row.get("approval_status","not_verified"),row.get("verification_status","notice_discovered"),
+                     row.get("approval_status","unverified"),row.get("verification_status","notice_discovered"),
                      row.get("revision_of"),json.dumps(row.get("raw",{}),ensure_ascii=False,default=_json_default),utcnow()))
         return len(rows)
 

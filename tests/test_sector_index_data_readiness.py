@@ -81,7 +81,7 @@ def test_dividend_collector_persists_explicit_excel_fields_from_codals_source(en
     assert row["assembly_date"] is not None
     assert row["payment_date"] is not None
     assert row["ex_date"] is None
-    assert row["approval_status"] == "assembly_decision_disclosed"
+    assert row["approval_status"] == "unverified"
     assert row["verification_status"] == "source_document_fields_extracted"
     assert "parsed_evidence" in row["raw_json"]
 
@@ -210,7 +210,7 @@ def test_source_dataset_upserts_are_idempotent_and_keep_raw_payload(env):
     repo.upsert_dividend_notices("12345678901234567", [notice, notice])
     repo.upsert_dividend_notices("12345678901234567", [{
         **notice, "dps": Decimal("480"), "assembly_date": "2025-02-20",
-        "payment_date": "2025-03-15", "approval_status": "assembly_decision_disclosed",
+        "payment_date": "2025-03-15", "approval_status": "corrected",
         "verification_status": "source_document_fields_extracted",
     }])
     # A later metadata-only search refresh must not erase parsed source-document values.
@@ -220,6 +220,7 @@ def test_source_dataset_upserts_are_idempotent_and_keep_raw_payload(env):
     assert stored_notice["assembly_date"] == "2025-02-20"
     assert stored_notice["payment_date"] == "2025-03-15"
     assert stored_notice["verification_status"] == "source_document_fields_extracted"
+    assert stored_notice["approval_status"] == "corrected"
     # Preserve pre-v3 adjustment evidence already recorded in corporate_actions.
     repo.conn.execute(
         """INSERT INTO corporate_actions(ins_code,date,action_type,ratio,detail,source_endpoint,source_url,retrieved_at)
@@ -272,15 +273,66 @@ def test_workbook_contains_sector_index_source_sheets_and_quality_statuses(env):
                                                  "raw": {"sector": {"cSecVal": "27"}}})
     wb = build_workbook(repo, cfg, {"ins_code": ins, "symbol": "TEST"})
     assert {"prices", "issued_shares_history", "dividend_history", "price_adjustments",
-            "instrument_metadata", "metadata", "corporate_actions"} <= set(wb.sheetnames)
+            "instrument_master", "metadata", "corporate_actions"} <= set(wb.sheetnames)
+
+    def _headers(sheet):
+        return [c.value for c in next(wb[sheet].iter_rows(min_row=1, max_row=1))]
+
+    def _col(sheet, name):
+        return _headers(sheet).index(name)
+
+    # Contract column names and order (ins_code is the join key in every sheet).
+    assert _headers("prices") == ["ins_code", "symbol", "cisin", "date_gregorian", "date_jalali",
+        "p_closing", "p_last", "p_first", "p_min", "p_max", "p_yesterday", "trades_count",
+        "volume", "value", "is_trading_day", "price_basis", "source_endpoint", "source_url",
+        "retrieved_at", "data_status"]
+    assert _headers("issued_shares_history") == ["ins_code", "symbol", "cisin", "date_gregorian",
+        "date_jalali", "total_shares", "previous_total_shares", "total_shares_change",
+        "effective_date", "availability_status", "basis", "source_endpoint", "source_url",
+        "retrieved_at", "note"]
+    assert _headers("dividend_history")[:17] == ["ins_code", "symbol", "cisin", "fiscal_year",
+        "assembly_date", "ex_date", "dividend_per_share", "currency", "payment_date",
+        "announcement_date", "approval_status", "source", "source_url", "source_notice_id",
+        "retrieved_at", "record_version", "notes"]
+    assert _headers("price_adjustments")[:13] == ["ins_code", "symbol", "date_gregorian", "date_jalali",
+        "p_closing_adjusted", "p_closing_not_adjusted", "corporate_type_code", "adjustment_ratio",
+        "source_endpoint", "source_url", "verification_status", "retrieved_at", "notes"]
+    assert _headers("instrument_master")[:16] == ["ins_code", "symbol", "instrument_name", "cisin",
+        "market", "instrument_kind", "sector_code", "sector_name", "subsector_code",
+        "subsector_name", "flow_title", "listing_date", "delisting_date", "instrument_status",
+        "classification_source", "classification_retrieved_at"]
+
     shares = list(wb["issued_shares_history"].values)
-    assert shares[1][7] == "observed"
-    assert shares[2][7] == "sampled"
-    assert shares[3][7] == "unavailable"
-    assert shares[4][7] == "missing_not_collected"
+    status_col = _col("issued_shares_history", "availability_status")
+    assert shares[1][status_col] == "observed"
+    assert shares[2][status_col] == "bracketed_equal_samples"
+    assert shares[3][status_col] == "unavailable"
+    assert shares[4][status_col] == "missing_not_collected"
+    # ins_code is present on every new-sheet row (the contract join key).
+    assert shares[1][_col("issued_shares_history", "ins_code")] == ins
     assert wb["dividend_history"].max_row == 2
     assert wb["price_adjustments"].max_row == 2
-    assert wb["instrument_metadata"].cell(2, 3).value == "27"
+    assert wb["instrument_master"].cell(2, _col("instrument_master", "sector_code") + 1).value == "27"
+    # Full price history is exported (all 4 rows, not just recent), with the
+    # contract data_status and the raw (unadjusted) price basis.
+    assert wb["prices"].max_row == 5
+    prices_rows = list(wb["prices"].values)
+    assert prices_rows[1][_col("prices", "ins_code")] == ins
+    assert prices_rows[1][_col("prices", "data_status")] == "observed"
+    assert prices_rows[2][_col("prices", "data_status")] == "no_trade_reference"
+    assert prices_rows[1][_col("prices", "price_basis")] == "raw_unadjusted_official_close"
+    assert prices_rows[1][_col("prices", "source_endpoint")] == "ClosingPrice/GetClosingPriceDailyList"
+    # Unavailable contract fields stay NULL, never fabricated.
+    div = list(wb["dividend_history"].values)
+    assert div[1][_col("dividend_history", "fiscal_year")] is None
+    assert div[1][_col("dividend_history", "currency")] is None
+    assert div[1][_col("dividend_history", "ex_date")] is None
+    assert div[1][_col("dividend_history", "dividend_per_share")] is None
+    assert div[1][_col("dividend_history", "source")] == "CODAL"
+    meta = list(wb["instrument_master"].values)
+    assert meta[1][_col("instrument_master", "listing_date")] is None
+    assert meta[1][_col("instrument_master", "delisting_date")] is None
+    assert meta[1][_col("instrument_master", "instrument_status")] is None
 
 
 # Pagination/recovery tests use a real TsetmcClient over httpx.MockTransport so

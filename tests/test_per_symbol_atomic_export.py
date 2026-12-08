@@ -287,7 +287,7 @@ def test_11_workbook_compatibility_against_existing_contract(env, tmp_path):
     wb = load_workbook(final)
     assert wb.sheetnames == ["company_history", "shareholders", "holdings_history", "corporate_actions",
                              "reconciliation", "data_gaps", "errors", "prices", "issued_shares_history",
-                             "dividend_history", "price_adjustments", "instrument_metadata", "metadata"]
+                             "dividend_history", "price_adjustments", "instrument_master", "metadata"]
     headers = {}
     for name in wb.sheetnames:
         if name == "metadata":

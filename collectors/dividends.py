@@ -141,7 +141,7 @@ def parse_codal_dividend_notices(payload) -> list[dict]:
             "assembly_date": None, "ex_date": None, "payment_date": None, "dps": None,
             "source_url": source_url, "excel_url": excel_url,
             "has_excel": str(item.get("HasExcel", "")).lower() == "true" or item.get("HasExcel") is True,
-            "approval_status": "not_verified",
+            "approval_status": "unverified",
             "verification_status": "notice_discovered", "revision_of": None, "raw": raw,
         })
     return out
@@ -386,8 +386,11 @@ def collect_dividend_notices(client: TsetmcClient, repo: Repository, cfg: Config
             continue
         row.update({key: extracted[key] for key in ("dps", "assembly_date", "payment_date")})
         row["verification_status"] = "source_document_fields_extracted"
-        if row.get("dps") is not None:
-            row["approval_status"] = "assembly_decision_disclosed"
+        # Extracting fields from the official report does not change the
+        # approval state: it stays "unverified" (contract enum) until an
+        # explicit verification step assigns verified / rejected /
+        # corrected / cancelled. The extraction itself is recorded in
+        # verification_status, not in approval_status.
         row["raw"] = {**row["raw"], "excel_url": excel_url, "parsed_evidence": extracted["evidence"]}
         repo.upsert_dividend_notices(ins, [row])
         parsed_documents += 1

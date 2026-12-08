@@ -217,67 +217,115 @@ def build_workbook(repo: Repository, cfg: Config, company: dict) -> Workbook:
 
     # Sector-index source exports. These are direct projections of persisted source
     # observations; no forward-fill, interpolation, or inferred dividend economics.
+    # Column names and order follow the TSETMC index data contract exactly
+    # (docs/SECTOR_INDEX_DATA_READINESS.md); ins_code is the join key in every sheet.
     price_rows = repo.get_trading_days(ins)
-    PRICE_COLUMNS = ["symbol","date","date_gregorian","is_trading_day","p_closing","p_last","p_first",
-                     "p_min","p_max","p_yesterday","trades_count","volume","value","price_basis",
-                     "observation_status","source_url","retrieved_at"]
+    PRICE_COLUMNS = ["ins_code","symbol","cisin","date_gregorian","date_jalali","p_closing","p_last",
+                     "p_first","p_min","p_max","p_yesterday","trades_count","volume","value",
+                     "is_trading_day","price_basis","source_endpoint","source_url","retrieved_at","data_status"]
     _write_table(wb, "prices", PRICE_COLUMNS, [
-        [sym,_jal(r["date"]),r["date"],bool(r["is_trading_day"]),r["p_closing"],r["p_last"],r["p_first"],
-         r["p_min"],r["p_max"],r["p_yesterday"],r["trades_count"],r["volume"],r["value"],
-         "pClosing (TSETMC official closing price)",
-         "observed" if r["is_trading_day"] else "no_trade_reference",r["source_url"],r["retrieved_at"]]
+        [ins,sym,company.get("cisin"),r["date"],r.get("jalali_date") or _jal(r["date"]),
+         r["p_closing"],r["p_last"],r["p_first"],r["p_min"],r["p_max"],r["p_yesterday"],
+         r["trades_count"],r["volume"],r["value"],bool(r["is_trading_day"]),
+         "raw_unadjusted_official_close","ClosingPrice/GetClosingPriceDailyList",
+         r["source_url"],r["retrieved_at"],
+         "observed" if r["is_trading_day"] else "no_trade_reference"]
         for r in price_rows])
 
     count_by_date = {r["date"]: r for r in share_counts}
-    SHARE_COUNT_COLUMNS = ["symbol","date","date_gregorian","total_issued_shares","previous_total_issued_shares",
-                           "change","basis","observation_status","data_available","effective_date",
-                           "source","source_url","retrieved_at","note"]
+    SHARE_COUNT_COLUMNS = ["ins_code","symbol","cisin","date_gregorian","date_jalali","total_shares",
+                           "previous_total_shares","total_shares_change","effective_date",
+                           "availability_status","basis","source_endpoint","source_url","retrieved_at","note"]
     issued_dates = sorted(set(count_by_date) | {p["date"] for p in price_rows})
     _write_table(wb, "issued_shares_history", SHARE_COUNT_COLUMNS, [
-        [sym,_jal(day),day,
+        [ins,sym,company.get("cisin"),day,_jal(day),
          count_by_date[day]["total_shares"] if day in count_by_date else None,
          count_by_date[day]["previous_total_shares"] if day in count_by_date else None,
          count_by_date[day]["total_shares_change"] if day in count_by_date else None,
-         count_by_date[day]["basis"] if day in count_by_date else None,
+         count_by_date[day]["effective_date"] if day in count_by_date else None,
          ("missing_not_collected" if day not in count_by_date else
           "unavailable" if not count_by_date[day]["data_available"] else
-          "sampled" if count_by_date[day]["basis"] == "bracketed_equal_samples" else "observed"),
-         bool(count_by_date[day]["data_available"]) if day in count_by_date else None,
-         count_by_date[day]["effective_date"] if day in count_by_date else None,
-         count_by_date[day]["source"] if day in count_by_date else None,
+          "bracketed_equal_samples" if count_by_date[day]["basis"] == "bracketed_equal_samples" else "observed"),
+         count_by_date[day]["basis"] if day in count_by_date else None,
+         "Instrument/GetInstrumentHistory",
          count_by_date[day]["source_url"] if day in count_by_date else None,
          count_by_date[day]["retrieved_at"] if day in count_by_date else None,
          count_by_date[day]["note"] if day in count_by_date else "No dated issued-share request/record for this exchange date"]
         for day in issued_dates])
 
     dividend_rows = repo.get_dividend_notices(ins)
-    DIVIDEND_COLUMNS = ["symbol","source_notice_id","title","announcement_date","assembly_date","ex_date",
-                        "payment_date","dps","approval_status","verification_status","revision_of",
-                        "source_url","raw_json","retrieved_at"]
+    # Contract columns first (contract order); audit extras appended after them.
+    # fiscal_year, currency, record_version and notes are genuinely not
+    # extracted by the CODAL collector, so they stay NULL (see the status doc).
+    DIVIDEND_COLUMNS = ["ins_code","symbol","cisin","fiscal_year","assembly_date","ex_date",
+                        "dividend_per_share","currency","payment_date","announcement_date",
+                        "approval_status","source","source_url","source_notice_id","retrieved_at",
+                        "record_version","notes",
+                        "title","verification_status","revision_of","raw_json"]
     _write_table(wb, "dividend_history", DIVIDEND_COLUMNS, [
-        [sym,r["source_notice_id"],r["title"],r["announcement_date"],r["assembly_date"],r["ex_date"],
-         r["payment_date"],r["dps"],r["approval_status"],r["verification_status"],r["revision_of"],
-         r["source_url"],r["raw_json"],r["retrieved_at"]] for r in dividend_rows])
+        [ins,sym,company.get("cisin"),None,r["assembly_date"],r["ex_date"],
+         r["dps"],None,r["payment_date"],r["announcement_date"],
+         r["approval_status"],"CODAL",r["source_url"],r["source_notice_id"],r["retrieved_at"],
+         None,None,
+         r["title"],r["verification_status"],r["revision_of"],r["raw_json"]] for r in dividend_rows])
 
     adjustment_rows = repo.get_price_adjustments(ins)
-    ADJUSTMENT_COLUMNS = ["symbol","date","date_gregorian","p_closing_adjusted","p_closing_not_adjusted",
-                          "corporate_type_code","source_url","raw_json","retrieved_at",
-                          "legacy_ratio","legacy_detail","source_endpoint"]
+    ADJUSTMENT_COLUMNS = ["ins_code","symbol","date_gregorian","date_jalali","p_closing_adjusted",
+                          "p_closing_not_adjusted","corporate_type_code","adjustment_ratio",
+                          "source_endpoint","source_url","verification_status","retrieved_at","notes",
+                          "raw_json"]
+    def _adjustment_ratio(r):
+        # Legacy rows carry a stored ratio; for raw observations the ratio is
+        # computed from the two preserved raw closing values (never the reverse).
+        if r.get("legacy_ratio") is not None:
+            return r["legacy_ratio"]
+        adj, not_adj = r.get("p_closing_adjusted"), r.get("p_closing_not_adjusted")
+        if adj is not None and not_adj:
+            try:
+                return float(adj) / float(not_adj)
+            except (TypeError, ValueError, ZeroDivisionError):
+                return None
+        return None
     _write_table(wb, "price_adjustments", ADJUSTMENT_COLUMNS, [
-        [sym,_jal(r["date"]),r["date"],r["p_closing_adjusted"],r["p_closing_not_adjusted"],
-         r["corporate_type_code"],r["source_url"],r["raw_json"],r["retrieved_at"],
-         r.get("legacy_ratio"),r.get("legacy_detail"),r.get("source_endpoint")] for r in adjustment_rows])
+        [ins,sym,r["date"],_jal(r["date"]),r["p_closing_adjusted"],r["p_closing_not_adjusted"],
+         r["corporate_type_code"],_adjustment_ratio(r),
+         r.get("source_endpoint") or "ClosingPrice/GetPriceAdjustList",
+         r["source_url"],r.get("verification_status"),r["retrieved_at"],
+         r.get("legacy_detail"),r["raw_json"]] for r in adjustment_rows])
 
     classification = repo.get_instrument_classification(ins)
-    CLASSIFICATION_COLUMNS = ["symbol","ins_code","industry_code_cSecVal","industry_name_lSecVal",
-                              "subindustry_code_cSoSecVal","subindustry_name_lSoSecVal",
-                              "source_endpoint","source_url","raw_json","retrieved_at"]
-    classification_rows = [[
-        sym,ins,classification["c_sec_val"],classification["l_sec_val"],classification["c_so_sec_val"],
-        classification["l_so_sec_val"],classification["source_endpoint"],classification["source_url"],
-        classification["raw_json"],classification["retrieved_at"]]] if classification else [
-        [sym,ins,None,None,None,None,None,None,None,None]]
-    _write_table(wb, "instrument_metadata", CLASSIFICATION_COLUMNS, classification_rows)
+    # Market and board label come from the stored equity-universe row when one
+    # exists; the export must not fail on a database without that table.
+    try:
+        universe_row = repo.get_universe_row(ins)
+    except Exception:
+        universe_row = None
+    universe_row = universe_row or {}
+    # Contract columns first (contract order); source URL and raw payload appended
+    # for audit. listing_date / delisting_date / instrument_status are not
+    # collected by any source, so they stay NULL (see the status doc).
+    CLASSIFICATION_COLUMNS = ["ins_code","symbol","instrument_name","cisin","market","instrument_kind",
+                              "sector_code","sector_name","subsector_code","subsector_name",
+                              "flow_title","listing_date","delisting_date","instrument_status",
+                              "classification_source","classification_retrieved_at",
+                              "source_url","raw_json"]
+    if classification:
+        classification_rows = [[
+            ins,sym,company.get("name"),company.get("cisin"),
+            universe_row.get("market"),company.get("instrument_kind"),
+            classification["c_sec_val"],classification["l_sec_val"],
+            classification["c_so_sec_val"],classification["l_so_sec_val"],
+            universe_row.get("flow_title"),None,None,None,
+            classification["source_endpoint"],classification["retrieved_at"],
+            classification["source_url"],classification["raw_json"]]]
+    else:
+        classification_rows = [[
+            ins,sym,company.get("name"),company.get("cisin"),
+            universe_row.get("market"),company.get("instrument_kind"),
+            None,None,None,None,
+            universe_row.get("flow_title"),None,None,None,
+            None,None,None,None]]
+    _write_table(wb, "instrument_master", CLASSIFICATION_COLUMNS, classification_rows)
 
     prog = repo.get_progress(ins) or {}
     stats = json.loads(prog.get("detail") or "{}") if prog.get("status") == "completed" else {}
@@ -296,6 +344,9 @@ def build_workbook(repo: Repository, cfg: Config, company: dict) -> Workbook:
         ("current_issued_shares", company.get("total_shares_current")),
         ("current_issued_shares_source", company.get("total_shares_source")),
         ("price_used_for_market_value", f"{cfg.price_field}: {PRICE_FIELDS[cfg.price_field]}"),
+        ("price_unit", "IRR (Iranian Rial) — TSETMC quotation currency; every price column is in Rial"),
+        ("share_quantity_unit", "shares — total_shares counts issued shares"),
+        ("dividend_currency", "not extracted by the CODAL collector; NULL in dividend_history until a verified source supplies the unit"),
         ("price_date_rule", "price of the SAME date only; if that date has no official closing price valuation_status says why and market_value is NULL. prev_close_price is a separate, explicitly labelled column"),
         ("coverage.holdings_first_date", min(obs_dates) if obs_dates else None),
         ("coverage.holdings_last_date", max(obs_dates) if obs_dates else None),
