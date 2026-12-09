@@ -110,7 +110,7 @@ def test_scoped_snapshot_refuses_existing_destination(tmp_path):
     source_connection.close()
 
 
-def test_scoped_snapshot_refuses_nonwal_source(tmp_path):
+def test_scoped_snapshot_refuses_source_without_readable_wal_sidecars(tmp_path):
     source=tmp_path/"source.sqlite"
     destination=tmp_path/"snapshot.sqlite"
     conn=sqlite3.connect(source)
@@ -123,6 +123,6 @@ def test_scoped_snapshot_refuses_nonwal_source(tmp_path):
     """)
     conn.commit()
     conn.close()
-    with pytest.raises(SnapshotError,match="journal_mode=wal based on SQLite file header"):
+    with pytest.raises(SnapshotError,match="requires an existing readable sidecar"):
         create_scoped_snapshot(source,destination,minimum_free_bytes=1)
     assert not destination.exists()
