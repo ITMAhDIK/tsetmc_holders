@@ -414,15 +414,26 @@ def _universe_report(
                 GROUP BY c.c_sec_val,c.l_sec_val ORDER BY c.c_sec_val,c.l_sec_val
             """)
         ]
+        universe_cols = {str(row["name"]) for row in conn.execute(f"PRAGMA table_info({table_q})")}
+        universe_group_code_expr = "e.cSecVal" if "cSecVal" in universe_cols else "NULL"
+        universe_group_name_expr = "e.lSecVal" if "lSecVal" in universe_cols else "NULL"
+        if {"cSecVal", "lSecVal"}.issubset(universe_cols):
+            conflict_predicate = (
+                "COALESCE(TRIM(e.cSecVal),'')<>COALESCE(TRIM(c.c_sec_val),'') "
+                "OR COALESCE(TRIM(e.lSecVal),'')<>COALESCE(TRIM(c.l_sec_val),'')"
+            )
+        elif "cSecVal" in universe_cols:
+            conflict_predicate = "COALESCE(TRIM(e.cSecVal),'')<>COALESCE(TRIM(c.c_sec_val),'')"
+        else:
+            conflict_predicate = "0"
         classification_conflicts = [
             dict(row) for row in conn.execute(f"""
-                SELECT e.ins_code,e.symbol,e.cSecVal AS universe_group_code,
+                SELECT e.ins_code,e.symbol,{universe_group_code_expr} AS universe_group_code,
                        c.c_sec_val AS classification_group_code,
-                       e.lSecVal AS universe_group_name,c.l_sec_val AS classification_group_name
+                       {universe_group_name_expr} AS universe_group_name,
+                       c.l_sec_val AS classification_group_name
                 FROM {table_q} e JOIN {class_q} c ON c.ins_code=e.ins_code
-                WHERE {ELIGIBLE_WHERE} AND
-                  (COALESCE(TRIM(e.cSecVal),'')<>COALESCE(TRIM(c.c_sec_val),'')
-                   OR COALESCE(TRIM(e.lSecVal),'')<>COALESCE(TRIM(c.l_sec_val),'' ))
+                WHERE {ELIGIBLE_WHERE} AND ({conflict_predicate})
                 ORDER BY e.ins_code
             """)
         ]
