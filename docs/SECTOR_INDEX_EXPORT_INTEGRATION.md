@@ -118,3 +118,39 @@ The source repository's `utils.numbers.db_num()` converts non-integral `Decimal`
 ## Focused snapshot tests
 
 The synthetic snapshot test verifies that eligible-only time series are copied while the full small operational universe is retained, that the source file remains unchanged, and that the scoped result passes SQLite integrity checking. It is not a live-server or production-database test.
+
+
+## Live operational database audit (read-only)
+
+Before using the scoped-snapshot helper, independently identify the active source DB and Site Sidecar from the running deployment. Do not assume that an example environment file or an old report identifies the active files.
+
+The repository includes \`tools/sector_index_live_source_audit.py\`. It opens only an explicit database path through SQLite URI \`mode=ro\`, enables \`query_only\`, and does not run migrations, checkpoints, backups, or write tests. It reports SQLite database_list, journal mode, page geometry, freelist, schema DDL, column definitions, indexes, foreign keys, row counts, distinct IDs/dates, date ranges, null rates for selected contract fields, non-positive numeric counts, invalid dates/IDs, duplicate logical keys, and eligible-universe/reference comparisons. It does not run \`integrity_check\` unless explicitly requested.
+
+Run the audit separately against each actual host path verified from the active container mounts:
+
+    python tools/sector_index_live_source_audit.py \
+      --database /srv/tloomberg/source/tsetmc_holdings.sqlite \
+      --reference base=/path/to/data/instrument_sectors.json \
+      --reference enriched=/path/to/sector_reference_enriched.json \
+      --output /tmp/sector-index-source-audit.json
+
+For the Site Sidecar, first obtain its host path from the active Docker mount table, then run the same read-only audit:
+
+    python tools/sector_index_live_source_audit.py \
+      --database /verified/host/path/site_data.sqlite \
+      --output /tmp/sector-index-sidecar-audit.json
+
+The following host commands are read-only and help prove runtime path identity. Replace the container name with the active Tloomberg application container discovered through \`docker ps\`:
+
+    docker ps --format 'table {{.Names}}\t{{.Image}}\t{{.Status}}'
+    docker inspect <container> --format '{{range .Mounts}}{{println .Source "=>" .Destination "rw=" .RW}}{{end}}'
+    docker inspect <container> --format '{{.Path}} {{json .Args}}'
+    docker inspect <container> --format '{{range .Config.Env}}{{println .}}{{end}}' | grep '^MARKET_SOURCE_DB_PATH='
+    readlink -f /srv/tloomberg/source/tsetmc_holdings.sqlite
+    stat -Lc '%d:%i %s %n' /srv/tloomberg/source/tsetmc_holdings.sqlite
+    ls -l /srv/tloomberg/source/tsetmc_holdings.sqlite-wal /srv/tloomberg/source/tsetmc_holdings.sqlite-shm 2>/dev/null
+    df -h /srv/tloomberg/source /safe/snapshots
+
+To prove whether the previously reported host Sidecar path and container Sidecar path are the same file, identify the exact Docker mount pair and compare the host mount source's resolved path and device/inode with \`/opt/tloomberg/app/site_data.sqlite\` when that path exists. Do not conclude identity from matching filenames alone. Keep these operational checks local; do not commit private absolute paths, hostnames, usernames, or environment dumps into the public manifest.
+
+Do not add \`--integrity-check\` on the production source as part of the initial run. The default audit records that the check was not run; first inspect database size and live host load. A scoped snapshot's integrity check is performed against the new snapshot file, not the source database.
