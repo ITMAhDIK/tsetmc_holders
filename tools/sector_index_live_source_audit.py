@@ -51,8 +51,9 @@ TABLES = {
         "numeric": (),
     },
     "corporate_actions": {
-        "id": "ins_code", "date": "effective_date", "keys": (),
-        "nulls": ("ins_code", "date", "effective_date", "action_type",
+        "id": "ins_code", "date": "effective_date",
+        "keys": ("ins_code", "date", "action_type", "source_endpoint"),
+        "nulls": ("ins_code", "date", "event_date", "effective_date", "action_type",
                   "old_total_shares", "new_total_shares", "ratio",
                   "source_endpoint", "source_url", "verification_status"),
         "numeric": ("old_total_shares", "new_total_shares",
@@ -84,9 +85,11 @@ TABLES = {
         "numeric": ("shareholder_id",),
     },
     "source_observations": {
-        "id": "ins_code", "date": "date", "keys": (),
-        "nulls": ("ins_code", "date"),
-        "numeric": (),
+        "id": "ins_code", "date": "row_date",
+        "keys": ("ins_code", "endpoint", "id_scheme", "source_id", "row_date"),
+        "nulls": ("ins_code", "endpoint", "id_scheme", "source_id", "row_date",
+                  "shares", "percent", "raw_json"),
+        "numeric": ("shares", "percent", "change_amount"),
     },
 }
 ELIGIBLE_WHERE = (
@@ -159,13 +162,18 @@ def _table_metrics(
     id_col = config["id"] if config["id"] in columns else None
     date_col = config["date"] if config["date"] in columns else None
 
+    date_expr = qident(date_col) if date_col else None
+    if table == "corporate_actions":
+        candidates = [name for name in ("effective_date", "event_date", "date") if name in columns]
+        date_expr = "COALESCE(" + ",".join(qident(name) for name in candidates) + ")" if candidates else None
+
     select = ["COUNT(*) AS row_count"]
     if id_col:
         select.append(f"COUNT(DISTINCT {qident(id_col)}) AS instrument_count")
-    if date_col:
-        select.append(f"COUNT(DISTINCT {qident(date_col)}) AS distinct_date_count")
-        select.append(f"MIN({qident(date_col)}) AS first_date")
-        select.append(f"MAX({qident(date_col)}) AS last_date")
+    if date_expr:
+        select.append(f"COUNT(DISTINCT {date_expr}) AS distinct_date_count")
+        select.append(f"MIN({date_expr}) AS first_date")
+        select.append(f"MAX({date_expr}) AS last_date")
     base = conn.execute(f"SELECT {', '.join(select)} FROM {table_q}").fetchone()
     row_count = int(base["row_count"])
 
@@ -194,10 +202,10 @@ def _table_metrics(
             nonpositive[name] = int(value)
 
     invalid_date_count = None
-    if date_col:
+    if date_expr:
         value = conn.execute(
-            f"SELECT COUNT(*) FROM {table_q} WHERE {qident(date_col)} IS NOT NULL "
-            f"AND date({qident(date_col)}) IS NULL"
+            f"SELECT COUNT(*) FROM {table_q} WHERE {date_expr} IS NOT NULL "
+            f"AND date({date_expr}) IS NULL"
         ).fetchone()[0]
         invalid_date_count = int(value)
 
@@ -247,9 +255,9 @@ def _table_metrics(
     return {
         "row_count": row_count,
         "distinct_instrument_count": int(base["instrument_count"]) if id_col else None,
-        "distinct_date_count": int(base["distinct_date_count"]) if date_col else None,
-        "first_date": base["first_date"] if date_col else None,
-        "last_date": base["last_date"] if date_col else None,
+        "distinct_date_count": int(base["distinct_date_count"]) if date_expr else None,
+        "first_date": base["first_date"] if date_expr else None,
+        "last_date": base["last_date"] if date_expr else None,
         "nulls": nulls,
         "nonpositive_numeric_counts": nonpositive,
         "invalid_date_count": invalid_date_count,
