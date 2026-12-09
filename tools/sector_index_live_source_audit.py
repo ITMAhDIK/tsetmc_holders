@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import sqlite3
 import sys
@@ -372,6 +373,150 @@ def _universe_report(
             "reference_not_in_eligible_ins_codes": sorted(extra),
         })
 
+    # Full audit registers: keep each instrument keyed by ins_code. Current
+    # cSecVal/lSecVal is explicitly a snapshot, not effective-dated membership.
+    price_register = []
+    if "trading_days" in tables:
+        trade_cols = {str(row["name"]) for row in conn.execute("PRAGMA table_info(trading_days)")}
+        close_expr = "t.p_closing" if "p_closing" in trade_cols else "NULL"
+        class_join = (
+            f"LEFT JOIN {qident('instrument_classifications')} c ON c.ins_code=e.ins_code"
+            if "instrument_classifications" in tables else ""
+        )
+        sector_expr = "c.c_sec_val" if "instrument_classifications" in tables else "NULL"
+        sector_name_expr = "c.l_sec_val" if "instrument_classifications" in tables else "NULL"
+        price_register = [
+            dict(row) for row in conn.execute(f"""
+                SELECT e.ins_code,e.symbol,e.market,{sector_expr} AS current_group_code,
+                       {sector_name_expr} AS current_group_name,
+                       COUNT(t.date) AS price_row_count,MIN(t.date) AS first_price_date,
+                       MAX(t.date) AS last_price_date,
+                       SUM(CASE WHEN {close_expr} IS NULL OR CAST({close_expr} AS REAL)<=0
+                                THEN 1 ELSE 0 END) AS invalid_close_count
+                FROM {table_q} e {class_join}
+                LEFT JOIN trading_days t ON t.ins_code=e.ins_code
+                WHERE {ELIGIBLE_WHERE}
+                GROUP BY e.ins_code,e.symbol,e.market,{sector_expr},{sector_name_expr}
+                ORDER BY e.ins_code
+            """)
+        ]
+
+    group_register = []
+    classification_conflicts = []
+    if "instrument_classifications" in tables:
+        class_q = qident("instrument_classifications")
+        group_register = [
+            dict(row) for row in conn.execute(f"""
+                SELECT c.c_sec_val AS group_code,c.l_sec_val AS group_name,
+                       COUNT(DISTINCT e.ins_code) AS eligible_instrument_count
+                FROM {table_q} e JOIN {class_q} c ON c.ins_code=e.ins_code
+                WHERE {ELIGIBLE_WHERE} AND c.c_sec_val IS NOT NULL AND TRIM(c.c_sec_val)<>''
+                GROUP BY c.c_sec_val,c.l_sec_val ORDER BY c.c_sec_val,c.l_sec_val
+            """)
+        ]
+        classification_conflicts = [
+            dict(row) for row in conn.execute(f"""
+                SELECT e.ins_code,e.symbol,e.cSecVal AS universe_group_code,
+                       c.c_sec_val AS classification_group_code,
+                       e.lSecVal AS universe_group_name,c.l_sec_val AS classification_group_name
+                FROM {table_q} e JOIN {class_q} c ON c.ins_code=e.ins_code
+                WHERE {ELIGIBLE_WHERE} AND
+                  (COALESCE(TRIM(e.cSecVal),'')<>COALESCE(TRIM(c.c_sec_val),'')
+                   OR COALESCE(TRIM(e.lSecVal),'')<>COALESCE(TRIM(c.l_sec_val),'' ))
+                ORDER BY e.ins_code
+            """)
+        ]
+
+    share_history = {}
+    if "company_share_counts" in tables:
+        share_cols = {str(row["name"]) for row in conn.execute("PRAGMA table_info(company_share_counts)")}
+        basis_expr = "COALESCE(basis,'NULL')" if "basis" in share_cols else "'basis_column_missing'"
+        available_expr = "COALESCE(CAST(data_available AS TEXT),'NULL')" if "data_available" in share_cols else "'availability_column_missing'"
+        share_history["raw_company_share_counts_by_basis"] = [
+            dict(row) for row in conn.execute(f"""
+                SELECT {basis_expr} AS basis,{available_expr} AS data_available,
+                       COUNT(*) AS rows,COUNT(DISTINCT ins_code) AS instruments,
+                       MIN(date) AS first_date,MAX(date) AS last_date
+                FROM company_share_counts GROUP BY {basis_expr},{available_expr}
+                ORDER BY basis,data_available
+            """)
+        ]
+    if "company_daily" in tables:
+        daily_cols = {str(row["name"]) for row in conn.execute("PRAGMA table_info(company_daily)")}
+        basis_expr = "COALESCE(total_shares_basis,'NULL')" if "total_shares_basis" in daily_cols else "'basis_column_missing'"
+        age_expr = "age_trading_sessions" if "age_trading_sessions" in daily_cols else "NULL"
+        share_history["engine_facing_company_daily_by_basis"] = [
+            dict(row) for row in conn.execute(f"""
+                SELECT {basis_expr} AS basis,COUNT(*) AS rows,
+                       COUNT(DISTINCT ins_code) AS instruments,MIN(date) AS first_date,
+                       MAX(date) AS last_date,MIN({age_expr}) AS min_age_trading_sessions,
+                       MAX({age_expr}) AS max_age_trading_sessions
+                FROM company_daily GROUP BY {basis_expr} ORDER BY basis
+            """)
+        ]
+        if "trading_days" in tables:
+            share_history["price_date_point_in_time_share_join"] = dict(conn.execute(f"""
+                SELECT COUNT(*) AS eligible_price_rows,
+                       SUM(CASE WHEN d.ins_code IS NOT NULL THEN 1 ELSE 0 END) AS price_rows_with_share_record,
+                       SUM(CASE WHEN d.ins_code IS NULL THEN 1 ELSE 0 END) AS price_rows_without_share_record,
+                       SUM(CASE WHEN d.total_shares_basis='dated_instrument_history'
+                                 AND d.total_company_shares>0 THEN 1 ELSE 0 END) AS directly_observed_share_rows,
+                       SUM(CASE WHEN d.total_shares_basis<>'dated_instrument_history'
+                                 OR d.total_shares_basis IS NULL THEN 1 ELSE 0 END) AS non_direct_or_unlabelled_share_rows
+                FROM trading_days t JOIN {table_q} e ON e.ins_code=t.ins_code
+                LEFT JOIN company_daily d ON d.ins_code=t.ins_code AND d.date=t.date
+                WHERE {ELIGIBLE_WHERE}
+            """).fetchone()) if "ins_code" in daily_cols and "date" in daily_cols else {}
+    action_evidence = {}
+    if "corporate_actions" in tables:
+        action_cols = {str(row["name"]) for row in conn.execute("PRAGMA table_info(corporate_actions)")}
+        source_expr = "COALESCE(source_endpoint,'NULL')" if "source_endpoint" in action_cols else "'source_column_missing'"
+        verify_expr = "COALESCE(verification_status,'NULL')" if "verification_status" in action_cols else "'verification_column_missing'"
+        action_evidence["corporate_actions_by_source_and_verification"] = [
+            dict(row) for row in conn.execute(f"""
+                SELECT {source_expr} AS source,{verify_expr} AS verification_status,
+                       COUNT(*) AS rows,COUNT(DISTINCT ins_code) AS instruments,
+                       MIN(COALESCE(effective_date,event_date,date)) AS first_effective_or_event_date,
+                       MAX(COALESCE(effective_date,event_date,date)) AS last_effective_or_event_date
+                FROM corporate_actions GROUP BY {source_expr},{verify_expr}
+                ORDER BY source,verification_status
+            """)
+        ]
+    if "price_adjustment_observations" in tables:
+        action_evidence["price_adjustment_observations"] = dict(conn.execute("""
+            SELECT COUNT(*) AS rows,COUNT(DISTINCT ins_code) AS instruments,
+                   MIN(date) AS first_date,MAX(date) AS last_date
+            FROM price_adjustment_observations
+        """).fetchone())
+    dividend_evidence = {}
+    if "dividend_notices" in tables:
+        dividend_cols = {str(row["name"]) for row in conn.execute("PRAGMA table_info(dividend_notices)")}
+        verification_expr = "COALESCE(verification_status,'NULL')" if "verification_status" in dividend_cols else "'verification_column_missing'"
+        ex_expr = "ex_date" if "ex_date" in dividend_cols else "NULL"
+        dps_expr = "dps" if "dps" in dividend_cols else "NULL"
+        dividend_evidence = {
+            "notice_counts_by_verification": [
+                dict(row) for row in conn.execute(f"""
+                    SELECT {verification_expr} AS verification_status,COUNT(*) AS rows,
+                           COUNT(DISTINCT ins_code) AS instruments,
+                           SUM(CASE WHEN {ex_expr} IS NOT NULL AND TRIM(CAST({ex_expr} AS TEXT))<>'' THEN 1 ELSE 0 END) AS rows_with_ex_date,
+                           SUM(CASE WHEN {dps_expr} IS NOT NULL AND CAST({dps_expr} AS REAL)>0 THEN 1 ELSE 0 END) AS rows_with_positive_dps
+                    FROM dividend_notices GROUP BY {verification_expr}
+                    ORDER BY verification_status
+                """)
+            ],
+            "verified_cash_dividend_event_count": 0,
+            "limitation": "dividend_notices are not automatically verified cash-dividend events",
+        }
+    excluded_register = [
+        dict(row) for row in conn.execute(f"""
+            SELECT ins_code,symbol,name,market,kind,decision,classification_reason
+            FROM {table_q}
+            WHERE NOT ({ELIGIBLE_WHERE})
+            ORDER BY decision,market,kind,ins_code
+        """)
+    ]
+
     return {
         "universe_row_count": int(conn.execute(f"SELECT COUNT(*) FROM {table_q}").fetchone()[0]),
         "market_kind_decision_counts": rows,
@@ -380,6 +525,22 @@ def _universe_report(
         "classification": classification,
         "unresolved_current_classification_sample": unresolved,
         "unresolved_sample_limit": sample_limit,
+        "unresolved_current_classification_ids": [
+            str(row[0]) for row in conn.execute(f"""
+                SELECT e.ins_code FROM {table_q} e
+                LEFT JOIN {qident('instrument_classifications')} c ON c.ins_code=e.ins_code
+                WHERE {ELIGIBLE_WHERE}
+                  AND (c.ins_code IS NULL OR c.c_sec_val IS NULL OR TRIM(c.c_sec_val)='')
+                ORDER BY e.ins_code
+            """)
+        ] if "instrument_classifications" in tables else sorted(eligible_ids),
+        "current_group_register": group_register,
+        "current_classification_conflicts": classification_conflicts,
+        "price_coverage_by_eligible_instrument": price_register,
+        "issued_share_history": share_history,
+        "corporate_action_evidence": action_evidence,
+        "dividend_evidence": dividend_evidence,
+        "excluded_instrument_register": excluded_register,
         "reference_comparisons": comparisons,
     }
 
