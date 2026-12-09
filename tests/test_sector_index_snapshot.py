@@ -69,7 +69,8 @@ def test_scoped_snapshot_copies_only_required_universe_rows_and_keeps_source_rea
     source=tmp_path/"source.sqlite"
     destination=tmp_path/"snapshot.sqlite"
     source_connection=source_db(source)
-    before=source.stat().st_size
+    sidecars=[Path(str(source)+"-wal"),Path(str(source)+"-shm")]
+    before_sizes={str(path):path.stat().st_size for path in [source,*sidecars]}
 
     report=create_scoped_snapshot(
         source,destination,minimum_free_bytes=1,
@@ -93,7 +94,8 @@ def test_scoped_snapshot_copies_only_required_universe_rows_and_keeps_source_rea
         assert len(meta["source_snapshot_id"])==64
         assert meta["snapshot_type"]=="scoped_eligible_ordinary_equity"
         assert meta["source_schema_sha256"]
-    assert source.stat().st_size==before
+    after_sizes={str(path):path.stat().st_size for path in [source,*sidecars]}
+    assert after_sizes==before_sizes
     source_connection.close()
 
 
@@ -121,6 +123,6 @@ def test_scoped_snapshot_refuses_nonwal_source(tmp_path):
     """)
     conn.commit()
     conn.close()
-    with pytest.raises(SnapshotError,match="WAL snapshot requires an existing readable sidecar"):
+    with pytest.raises(SnapshotError,match="journal_mode=wal based on SQLite file header"):
         create_scoped_snapshot(source,destination,minimum_free_bytes=1)
     assert not destination.exists()
