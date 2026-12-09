@@ -483,12 +483,17 @@ def _universe_report(
         action_cols = {str(row["name"]) for row in conn.execute("PRAGMA table_info(corporate_actions)")}
         source_expr = "COALESCE(source_endpoint,'NULL')" if "source_endpoint" in action_cols else "'source_column_missing'"
         verify_expr = "COALESCE(verification_status,'NULL')" if "verification_status" in action_cols else "'verification_column_missing'"
+        event_date_cols = [name for name in ("effective_date", "event_date", "date") if name in action_cols]
+        event_date_expr = (
+            "COALESCE(" + ",".join(qident(name) for name in event_date_cols) + ")"
+            if event_date_cols else "NULL"
+        )
         action_evidence["corporate_actions_by_source_and_verification"] = [
             dict(row) for row in conn.execute(f"""
                 SELECT {source_expr} AS source,{verify_expr} AS verification_status,
                        COUNT(*) AS rows,COUNT(DISTINCT ins_code) AS instruments,
-                       MIN(COALESCE(effective_date,event_date,date)) AS first_effective_or_event_date,
-                       MAX(COALESCE(effective_date,event_date,date)) AS last_effective_or_event_date
+                       MIN({event_date_expr}) AS first_effective_or_event_date,
+                       MAX({event_date_expr}) AS last_effective_or_event_date
                 FROM corporate_actions GROUP BY {source_expr},{verify_expr}
                 ORDER BY source,verification_status
             """)
