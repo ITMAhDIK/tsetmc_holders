@@ -154,3 +154,23 @@ The following host commands are read-only and help prove runtime path identity. 
 To prove whether the previously reported host Sidecar path and container Sidecar path are the same file, identify the exact Docker mount pair and compare the host mount source's resolved path and device/inode with \`/opt/tloomberg/app/site_data.sqlite\` when that path exists. Do not conclude identity from matching filenames alone. Keep these operational checks local; do not commit private absolute paths, hostnames, usernames, or environment dumps into the public manifest.
 
 Do not add \`--integrity-check\` on the production source as part of the initial run. The default audit records that the check was not run; first inspect database size and live host load. A scoped snapshot's integrity check is performed against the new snapshot file, not the source database.
+
+
+## Expanded source-audit registers and Markdown summary (2026-12-09)
+
+The read-only audit now returns full instrument-level price coverage and ID registers keyed by `ins_code`, including current group membership, excluded instruments, unresolved classification IDs, classification conflicts, price ranges and invalid close counts. Where the corresponding source tables and columns exist, it also reports current group counts, dated share-count evidence by basis/availability, price-date to point-in-time share joins, corporate-action counts by source and verification state, price-adjustment observation counts, and dividend notice Ex-date/DPS coverage. Dividend notices remain notices; `verified_cash_dividend_event_count` is explicitly zero because this audit does not transform notice data into verified events.
+
+The audit accepts an optional Markdown output path. Both report paths must be new files; existing output is never overwritten:
+
+```bash
+python tools/sector_index_live_source_audit.py \
+  --database "$VERIFIED_SOURCE_DB" \
+  --reference base=/path/to/current/reference.json \
+  --output /safe/audit/source-audit.json \
+  --output-md /safe/audit/source-audit.md \
+  --sample-limit 200
+```
+
+The full ID registers should be reviewed in the JSON report, not only the Markdown summary. This is a read-only diagnostic and does not infer holidays, no-trade sessions, suspensions, pre-listing/delisting, or ingestion failures from missing price rows. Historical classification is not inferred from the current `cSecVal/lSecVal` snapshot.
+
+The expanded report code and tests are repository/fixture evidence only. The owner must run it on the actual verified production source DB before current universe counts or coverage are accepted.
