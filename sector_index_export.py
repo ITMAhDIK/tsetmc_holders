@@ -12,6 +12,7 @@ ELIGIBLE_MARKETS = ("TSE", "IFB", "IFB_BASE")
 INSTRUMENT_COLUMNS = ["ins_code","symbol","company_name","isin","market","flow","board_code","board_title","instrument_type","eligibility_decision","eligibility_reason","is_eligible_ordinary_equity","sector_code","sector_name","subsector_code","subsector_name","classification_source","classification_source_url","classification_retrieved_at","classification_raw_json"]
 PRICE_COLUMNS = ["ins_code","symbol","isin","date_gregorian","date_jalali","p_closing","p_last","p_first","p_min","p_max","p_yesterday","trades_count","volume","value","is_trading_day","price_basis","data_status","source_endpoint","source_url","retrieved_at"]
 SHARE_COLUMNS = ["ins_code","symbol","isin","date_gregorian","total_shares","previous_total_shares","total_shares_change","effective_date","availability_status","observation_basis","data_available","source","source_url","retrieved_at","note"]
+SHARES_ASOF_COLUMNS = ["ins_code","price_date","total_shares","observation_date","age_trading_sessions","observation_basis","availability_status","data_available","source_url","retrieved_at"]
 ACTION_COLUMNS = ["ins_code","symbol","date_gregorian","event_date","effective_date","raw_event_type","old_total_shares","new_total_shares","share_change_amount","reported_ratio","source_category","source_endpoint","source_url","verification_status","detail","notes","retrieved_at"]
 ADJUSTMENT_COLUMNS = ["ins_code","symbol","date_gregorian","p_closing_adjusted","p_closing_not_adjusted","corporate_type_code","source_url","raw_json","retrieved_at","verification_status"]
 DIVIDEND_COLUMNS = ["ins_code","symbol","source_notice_id","title","announcement_date","assembly_date","ex_date","payment_date","dps","source_url","approval_status","verification_status","revision_of","raw_json","retrieved_at"]
@@ -223,6 +224,32 @@ def export_bundle(snapshot_db,output_dir,*,start_date=None,end_date=None,group_c
                 LEFT JOIN equity_universe e ON e.ins_code=s.ins_code
                 WHERE s.ins_code IN (""" + _ph(ids) + ")" + srange.replace('"date"','s."date"') + " ORDER BY s.date,s.ins_code"
             files+=_write_dataset(stage,"shares",SHARE_COLUMNS,conn.execute(q,list(ids)+sargs),True,3)
+
+            # Build an explicit point-in-time shares input for every price row.
+            # Only directly observed GetInstrumentHistory rows are eligible;
+            # bracketed samples, unavailable values and current-share fallbacks
+            # are never promoted into this dataset.
+            asof_range,asof_args=_range("date",start,end,"t")
+            asof_q="""SELECT t.ins_code,t.date,s.total_shares,s.date,
+                       CASE WHEN s.date IS NULL THEN NULL ELSE (
+                           SELECT COUNT(*) FROM trading_days td
+                           WHERE td.ins_code=t.ins_code AND td.date>s.date
+                             AND td.date<=t.date AND td.is_trading_day=1
+                       ) END AS age_trading_sessions,
+                       s.basis,
+                       CASE WHEN s.date IS NULL THEN 'missing_asof' ELSE 'observed_asof' END,
+                       s.data_available,s.source_url,s.retrieved_at
+                FROM trading_days t
+                LEFT JOIN company_share_counts s ON s.ins_code=t.ins_code
+                  AND s.date=(
+                    SELECT MAX(sc.date) FROM company_share_counts sc
+                    WHERE sc.ins_code=t.ins_code AND sc.date<=t.date
+                      AND sc.basis='dated_instrument_history'
+                      AND sc.data_available=1 AND sc.total_shares>0
+                  )
+                WHERE t.ins_code IN (""" + _ph(ids) + ")" + asof_range + " ORDER BY t.date,t.ins_code"
+            files+=_write_dataset(stage,"shares_asof",SHARES_ASOF_COLUMNS,
+                                   conn.execute(asof_q,list(ids)+asof_args),True,1)
 
             if _exists(conn,"corporate_actions"):
                 acols=_cols(conn,"corporate_actions")
