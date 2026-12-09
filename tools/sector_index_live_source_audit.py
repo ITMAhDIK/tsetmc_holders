@@ -619,12 +619,83 @@ def audit_database(
         conn.close()
 
 
+
+def render_markdown(report: dict[str, Any]) -> str:
+    db = report.get("database_file", {})
+    sqlite_meta = report.get("sqlite", {})
+    universe = report.get("universe", {})
+    lines = [
+        "# Read-only Sector Index Source Audit",
+        "",
+        f"- Generated: {report.get('audit_created_at')}",
+        f"- Database: {db.get('path')}",
+        f"- Size: {db.get('size_bytes')} bytes",
+        f"- Journal mode: {sqlite_meta.get('journal_mode')}",
+        f"- Page count / size: {sqlite_meta.get('page_count')} / {sqlite_meta.get('page_size')}",
+        f"- Read-only: {report.get('read_only')}",
+        "",
+        "## Instrument universe",
+        "",
+        f"- Rows: {universe.get('universe_row_count')}",
+        f"- Eligible ordinary equities: {universe.get('eligible_ordinary_equity_count')}",
+        f"- Unresolved current classifications: {len(universe.get('unresolved_current_classification_ids', []))}",
+        f"- Current groups: {len(universe.get('current_group_register', []))}",
+        f"- Classification conflicts: {len(universe.get('current_classification_conflicts', []))}",
+        "",
+        "## Current group register",
+        "",
+        "| Group code | Group name | Eligible instruments |",
+        "|---|---|---:|",
+    ]
+    for row in universe.get("current_group_register", []):
+        lines.append("| %s | %s | %s |" % (
+            row.get("group_code"), row.get("group_name"), row.get("eligible_instrument_count")
+        ))
+    lines.extend([
+        "",
+        "## Table inventory",
+        "",
+        "| Table | Rows | Instruments | First date | Last date | Duplicate extra rows |",
+        "|---|---:|---:|---|---|---:|",
+    ])
+    for table, metrics in report.get("tables", {}).items():
+        duplicate = metrics.get("duplicate_logical_keys", {})
+        lines.append("| %s | %s | %s | %s | %s | %s |" % (
+            table, metrics.get("row_count"), metrics.get("distinct_instrument_count"),
+            metrics.get("first_date"), metrics.get("last_date"),
+            duplicate.get("duplicate_extra_row_count"),
+        ))
+    lines.extend(["", "## Share history evidence", ""])
+    for label, rows in universe.get("issued_share_history", {}).items():
+        lines.append(f"### {label}")
+        if isinstance(rows, list):
+            lines.extend(["", "| Basis | Availability | Rows | Instruments | First date | Last date |",
+                          "|---|---|---:|---:|---|---|"])
+            for row in rows:
+                lines.append("| %s | %s | %s | %s | %s | %s |" % (
+                    row.get("basis"), row.get("data_available", "—"), row.get("rows"),
+                    row.get("instruments"), row.get("first_date"), row.get("last_date"),
+                ))
+        else:
+            lines.extend(["", json.dumps(rows, ensure_ascii=False, sort_keys=True)])
+        lines.append("")
+    dividend = universe.get("dividend_evidence", {})
+    lines.extend(["## Dividend evidence", "",
+                  f"- Verified cash-dividend events: {dividend.get('verified_cash_dividend_event_count', 0)}",
+                  f"- Limitation: {dividend.get('limitation', 'not reported')}", "",
+                  "## Limitations", ""])
+    lines.extend(f"- {item}" for item in report.get("limitations", []))
+    lines.append("")
+    return "\n".join(lines)
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--database", required=True, help="explicit SQLite source path; opened with mode=ro")
     parser.add_argument("--reference", action="append", default=[], metavar="[LABEL=]PATH",
                         help="instrument reference JSON; repeat for base and enriched references")
-    parser.add_argument("--output", default=None, help="optional JSON report path (only this output file is written)")
+    parser.add_argument("--output", default=None, help="optional JSON report path; must not exist")
+    parser.add_argument("--output-md", default=None, help="optional Markdown summary path; must not exist")
     parser.add_argument("--sample-limit", type=int, default=100)
     parser.add_argument("--quick-check", action="store_true", help="run PRAGMA quick_check")
     parser.add_argument("--integrity-check", action="store_true",
@@ -637,6 +708,20 @@ def main(argv: list[str] | None = None) -> int:
     if args.sample_limit < 1:
         print("sample-limit must be positive", file=sys.stderr)
         return 2
+    outputs = []
+    for value in (args.output, args.output_md):
+        if value:
+            target = Path(value).expanduser().absolute()
+            if target in outputs:
+                print("output paths must be different", file=sys.stderr)
+                return 2
+            if target.exists():
+                print(f"refusing to overwrite existing output: {target}", file=sys.stderr)
+                return 2
+            if not target.parent.is_dir():
+                print(f"output directory does not exist: {target.parent}", file=sys.stderr)
+                return 2
+            outputs.append(target)
     try:
         report = audit_database(
             args.database,
@@ -648,11 +733,31 @@ def main(argv: list[str] | None = None) -> int:
     except Exception as exc:
         print(f"read-only source audit failed: {exc}", file=sys.stderr)
         return 1
-    rendered = json.dumps(report, ensure_ascii=False, indent=2)
-    if args.output:
-        Path(args.output).expanduser().write_text(rendered + "\n", encoding="utf-8")
-    else:
-        print(rendered)
+    rendered = json.dumps(report, ensure_ascii=False, indent=2) + "\n"
+    markdown = render_markdown(report)
+    created = []
+    try:
+        if args.output:
+            target = Path(args.output).expanduser().absolute()
+            fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            created.append(target)
+            with os.fdopen(fd, "w", encoding="utf-8") as stream:
+                stream.write(rendered)
+        else:
+            print(rendered)
+        if args.output_md:
+            target = Path(args.output_md).expanduser().absolute()
+            fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            created.append(target)
+            with os.fdopen(fd, "w", encoding="utf-8") as stream:
+                stream.write(markdown)
+    except BaseException:
+        for target in created:
+            try:
+                target.unlink()
+            except OSError:
+                pass
+        raise
     return 0
 
 
