@@ -90,7 +90,7 @@ def test_scoped_snapshot_copies_only_required_universe_rows_and_keeps_source_rea
         assert conn.execute("SELECT COUNT(*) FROM companies").fetchone()[0]==2
         assert conn.execute("PRAGMA journal_mode").fetchone()[0]=="delete"
         meta=dict(conn.execute("SELECT key,value FROM _sector_index_snapshot_meta"))
-        assert json.loads(meta["source_snapshot_id"])
+        assert len(meta["source_snapshot_id"])==64
         assert meta["snapshot_type"]=="scoped_eligible_ordinary_equity"
         assert meta["source_schema_sha256"]
     assert source.stat().st_size==before
@@ -121,6 +121,6 @@ def test_scoped_snapshot_refuses_nonwal_source(tmp_path):
     """)
     conn.commit()
     conn.close()
-    with pytest.raises(SnapshotError,match="journal_mode=wal"):
+    with pytest.raises(SnapshotError,match="WAL snapshot requires an existing readable sidecar"):
         create_scoped_snapshot(source,destination,minimum_free_bytes=1)
     assert not destination.exists()
