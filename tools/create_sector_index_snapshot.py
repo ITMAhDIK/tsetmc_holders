@@ -176,21 +176,6 @@ def create_scoped_snapshot(
     if max_read_seconds <= 0 or max_wal_growth_bytes <= 0:
         raise ValueError("read-time and WAL-growth limits must be positive")
 
-    # SQLite database header bytes 18 and 19 describe the persistent
-    # read/write format versions: 2/2 means WAL, 1/1 means rollback journal.
-    # Inspect them directly so no SQLite connection can create or repair
-    # source-side sidecars while checking the mode.
-    with source.open("rb") as stream:
-        header = stream.read(100)
-    if len(header) < 100 or header[:16] != b"SQLite format 3\x00":
-        raise SnapshotError("source is not a valid SQLite 3 database file")
-    header_mode = header[18:20]
-    if header_mode != b"\x02\x02":
-        raise SnapshotError(
-            "expected source journal_mode=wal based on SQLite file header; "
-            "inspect the actual deployment before using this helper"
-        )
-
     # Require both sidecars before opening SQLite. A read-only WAL connection
     # can otherwise cause SQLite to create a shared-memory file in the source
     # directory on some builds. Refuse rather than risking any source-side file
