@@ -305,7 +305,8 @@ def export_bundle(snapshot_db,output_dir,*,start_date=None,end_date=None,group_c
             (stage/"checksums.sha256").write_text("".join(f"{h}  {p}\n" for h,p in sorted(sums,key=lambda x:x[1])),encoding="ascii")
             if target.exists():
                 backup=target.with_name(target.name+".previous")
-                if backup.exists(): shutil.rmtree(backup)
+                if backup.exists():
+                    raise FileExistsError(f"refusing to remove an existing rollback directory: {backup}")
                 target.rename(backup)
                 try: stage.rename(target)
                 except BaseException: backup.rename(target); raise
