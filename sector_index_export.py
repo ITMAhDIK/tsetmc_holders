@@ -63,9 +63,20 @@ def _identity(conn, path):
     user_version=int(conn.execute("PRAGMA user_version").fetchone()[0])
     journal_mode=str(conn.execute("PRAGMA journal_mode").fetchone()[0]).lower()
     seed=f"{stat.st_size}:{stat.st_mtime_ns}:{page_count}:{page_size}:{user_version}:{schema_sha}"
+    origin=None
+    snapshot_type="operator_prepared_snapshot"
+    if _exists(conn,"_sector_index_snapshot_meta"):
+        origin={}
+        for key,value in conn.execute("SELECT key,value FROM _sector_index_snapshot_meta ORDER BY key"):
+            try:
+                origin[str(key)]=json.loads(value)
+            except (TypeError,ValueError):
+                origin[str(key)]=value
+        snapshot_type=str(origin.get("snapshot_type") or "scoped_snapshot")
     return {"snapshot_id":hashlib.sha256(seed.encode()).hexdigest(),"database_file_name":Path(path).name,
             "file_size_bytes":stat.st_size,"schema_sha256":schema_sha,"user_version":user_version,
-            "page_count":page_count,"page_size":page_size,"journal_mode":journal_mode}
+            "page_count":page_count,"page_size":page_size,"journal_mode":journal_mode,
+            "snapshot_type":snapshot_type,"origin":origin}
 
 def _ids(conn, groups, instruments):
     if not _exists(conn,"equity_universe"): raise ExportError("required table equity_universe is missing")
@@ -390,7 +401,7 @@ def export_bundle(snapshot_db,output_dir,*,start_date=None,end_date=None,group_c
             epoch=os.getenv("SOURCE_DATE_EPOCH")
             created=(datetime.fromtimestamp(int(epoch),timezone.utc) if epoch else datetime.now(timezone.utc))
             manifest={"contract_version":CONTRACT_VERSION,"export_created_at":created.isoformat(),
-                "export_mode":"incremental_delta" if incremental else "full","source_repository_commit":os.getenv("GITHUB_SHA") or None,
+                "export_mode":"incremental_delta" if incremental else "full","source_repository_commit":os.getenv("SOURCE_REPOSITORY_COMMIT") or os.getenv("GITHUB_SHA") or None,
                 "source_database":identity,"schema_version":identity["user_version"],"query":{"from_date":start,"to_date":end,"group_codes":list(group_codes),"instrument_ids":list(instrument_ids),
                 "universe_policy":"stored eligible ordinary_equity in TSE/IFB/IFB_BASE","price_basis":"raw_unadjusted_official_close",
                 "shares_basis":"dated_instrument_history is observed; bracketed samples and unavailable remain distinct",
