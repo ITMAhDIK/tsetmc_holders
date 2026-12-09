@@ -388,11 +388,19 @@ def export_bundle(snapshot_db,output_dir,*,start_date=None,end_date=None,group_c
                 "classification_basis":"current snapshot only; not historical membership","corporate_action_policy":"raw evidence only",
                 "dividend_policy":"notice discovery only; no Ex-date or verified dividend inferred"},
                 "instrument_count":len(instrument_rows),"eligible_ordinary_equity_count":eligible,
-                "selected_eligible_ordinary_equity_count":len(ids),"dataset_row_counts":totals,"datasets":files,
+                "selected_eligible_ordinary_equity_count":len(ids),"current_group_count":group_count,
+                "dataset_row_counts":totals,"datasets":files,
+                "rejected_record_count":0,
+                "missing_data_counts":{"price_rows_without_observed_shares_asof":missing_asof,
+                    "unresolved_current_classifications":max(0,eligible-class_covered),"source_data_gaps":gap_count},
                 "files":[{k:item[k] for k in ("path","sha256","size_bytes","row_count")} for item in files],
-                "numeric_encoding":"UTF-8 CSV text; NULL is empty field; no application rounding",
+                "numeric_encoding":"UTF-8 CSV text; NULL is empty field; no additional export rounding",
+                "numeric_precision_note":"Non-integral Decimal values are converted to float by the current source repository db_num() before SQLite persistence; this export preserves the persisted SQLite numeric representation and cannot reconstruct precision already lost upstream.",
                 "date_encoding":"Gregorian ISO YYYY-MM-DD; Jalali date retained separately when sourced",
-                "currency":"not inferred; values retain source units",
+                "price_units":"raw TSETMC p_closing native source units; scale preserved as stored and not converted",
+                "currency":"not independently verified by the source database; do not infer currency from this export",
+                "unit_verification_status":"unverified",
+                "reproducibility":"Set SOURCE_DATE_EPOCH to a fixed Unix timestamp for a byte-reproducible manifest; partition data files use fixed gzip timestamps.",
                 "known_non_equivalences":["current classification is not historical membership","bracketed_equal_samples is not an observed share count","dividend_notices are not verified dividend events","corporate_actions and price adjustments are not automatically verified events"]}
             mp=stage/"manifest.json"; mp.write_text(json.dumps(manifest,ensure_ascii=False,indent=2)+"\n",encoding="utf-8")
             sums=[(item["sha256"],item["path"]) for item in files]+[(_sha(mp),"manifest.json")]
