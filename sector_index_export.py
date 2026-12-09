@@ -1,0 +1,305 @@
+"""Deterministic, read-only Sector Index Export from a consistent SQLite snapshot."""
+from __future__ import annotations
+import csv, gzip, hashlib, json, os, re, shutil, sqlite3, tempfile
+from collections import Counter
+from datetime import date, datetime, timezone
+from pathlib import Path
+from typing import Iterable, Sequence
+
+CONTRACT_VERSION = "1.0"
+ELIGIBLE_MARKETS = ("TSE", "IFB", "IFB_BASE")
+
+INSTRUMENT_COLUMNS = ["ins_code","symbol","company_name","isin","market","flow","board_code","board_title","instrument_type","eligibility_decision","eligibility_reason","is_eligible_ordinary_equity","sector_code","sector_name","subsector_code","subsector_name","classification_source","classification_source_url","classification_retrieved_at","classification_raw_json"]
+PRICE_COLUMNS = ["ins_code","symbol","isin","date_gregorian","date_jalali","p_closing","p_last","p_first","p_min","p_max","p_yesterday","trades_count","volume","value","is_trading_day","price_basis","data_status","source_endpoint","source_url","retrieved_at"]
+SHARE_COLUMNS = ["ins_code","symbol","isin","date_gregorian","total_shares","previous_total_shares","total_shares_change","effective_date","availability_status","observation_basis","data_available","source","source_url","retrieved_at","note"]
+ACTION_COLUMNS = ["ins_code","symbol","date_gregorian","event_date","effective_date","raw_event_type","old_total_shares","new_total_shares","share_change_amount","reported_ratio","source_category","source_endpoint","source_url","verification_status","detail","notes","retrieved_at"]
+ADJUSTMENT_COLUMNS = ["ins_code","symbol","date_gregorian","p_closing_adjusted","p_closing_not_adjusted","corporate_type_code","source_url","raw_json","retrieved_at","verification_status"]
+DIVIDEND_COLUMNS = ["ins_code","symbol","source_notice_id","title","announcement_date","assembly_date","ex_date","payment_date","dps","source_url","approval_status","verification_status","revision_of","raw_json","retrieved_at"]
+GAP_COLUMNS = ["id","ins_code","id_scheme","shareholder_id","date_from","date_to","data_available","reason","endpoint","created_at"]
+COVERAGE_COLUMNS = ["ins_code","endpoint","request_key","status","rows","detail","updated_at"]
+KEYS = {
+ "universe": ("ins_code",), "prices": ("ins_code","date_gregorian"),
+ "shares": ("ins_code","date_gregorian"),
+ "corporate_actions": ("ins_code","date_gregorian","raw_event_type","source_endpoint"),
+ "price_adjustments": ("ins_code","date_gregorian"),
+ "dividend_notices": ("ins_code","source_notice_id"),
+ "quality": ("id",), "coverage": ("ins_code","endpoint","request_key")
+}
+
+class ExportError(RuntimeError):
+    pass
+
+def _iso(value, field):
+    if value in (None, ""): return None
+    try: return date.fromisoformat(str(value)).isoformat()
+    except ValueError as exc: raise ValueError(f"{field} must be Gregorian YYYY-MM-DD") from exc
+
+def _exists(conn, table):
+    return conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone() is not None
+
+def _cols(conn, table):
+    return {str(row[1]) for row in conn.execute(f'PRAGMA table_info("{table}")')}
+
+def _expr(columns, name, alias=None):
+    value = f'"{name}"' if name in columns else "NULL"
+    return f"{value} AS {alias or name}"
+
+def _sha(path):
+    h=hashlib.sha256()
+    with Path(path).open("rb") as f:
+        for chunk in iter(lambda:f.read(1024*1024), b""): h.update(chunk)
+    return h.hexdigest()
+
+def _identity(conn, path):
+    stat=Path(path).stat()
+    schema=conn.execute("SELECT type,name,sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY type,name").fetchall()
+    schema_sha=hashlib.sha256(json.dumps([tuple(r) for r in schema],ensure_ascii=False,separators=(",",":")).encode()).hexdigest()
+    page_count=int(conn.execute("PRAGMA page_count").fetchone()[0])
+    page_size=int(conn.execute("PRAGMA page_size").fetchone()[0])
+    user_version=int(conn.execute("PRAGMA user_version").fetchone()[0])
+    journal_mode=str(conn.execute("PRAGMA journal_mode").fetchone()[0]).lower()
+    seed=f"{stat.st_size}:{stat.st_mtime_ns}:{page_count}:{page_size}:{user_version}:{schema_sha}"
+    return {"snapshot_id":hashlib.sha256(seed.encode()).hexdigest(),"database_file_name":Path(path).name,
+            "file_size_bytes":stat.st_size,"schema_sha256":schema_sha,"user_version":user_version,
+            "page_count":page_count,"page_size":page_size,"journal_mode":journal_mode}
+
+def _ids(conn, groups, instruments):
+    if not _exists(conn,"equity_universe"): raise ExportError("required table equity_universe is missing")
+    has_class=_exists(conn,"instrument_classifications")
+    where=["e.decision='eligible'","e.kind='ordinary_equity'","e.market IN ('TSE','IFB','IFB_BASE')"]
+    args=[]
+    join=" LEFT JOIN instrument_classifications ic ON ic.ins_code=e.ins_code" if has_class else ""
+    if groups:
+        if not has_class: raise ExportError("group filter requires instrument_classifications")
+        where.append("ic.c_sec_val IN ("+",".join("?" for _ in groups)+")"); args.extend(groups)
+    if instruments:
+        where.append("e.ins_code IN ("+",".join("?" for _ in instruments)+")"); args.extend(instruments)
+    rows=[str(r[0]) for r in conn.execute("SELECT e.ins_code FROM equity_universe e"+join+" WHERE "+" AND ".join(where)+" ORDER BY e.ins_code",args)]
+    if not rows: raise ExportError("the selected filters produced no eligible ordinary equities")
+    return rows
+
+def _ph(ids):
+    if not ids: raise ExportError("refusing to export an empty instrument selection")
+    return ",".join("?" for _ in ids)
+
+def _csv_gz(path, columns, rows, key_name):
+    path.parent.mkdir(parents=True,exist_ok=True)
+    count=0; keys=set(); indexes=[columns.index(k) for k in KEYS.get(key_name,())]
+    import io
+    with path.open("wb") as raw:
+        with gzip.GzipFile(filename="",mode="wb",fileobj=raw,mtime=0,compresslevel=6) as gz:
+            with io.TextIOWrapper(gz,encoding="utf-8",newline="",write_through=True) as text:
+                writer=csv.writer(text,lineterminator="\n"); writer.writerow(columns)
+                for row in rows:
+                    values=["" if v is None else str(v) for v in row]
+                    writer.writerow(values); count+=1
+                    if indexes: keys.add(tuple(values[i] for i in indexes))
+    return count,(len(keys) if indexes else count)
+
+def _write_dataset(stage, dataset, columns, rows, partitioned=False, date_index=None):
+    records=[]
+    if partitioned:
+        buckets={}
+        for row in rows:
+            day=str(row[date_index] or "")
+            month=day[:7].replace("-","") or "undated"
+            buckets.setdefault(month,[]).append(tuple(row))
+        for month,bucket in sorted(buckets.items()):
+            path=stage/dataset/f"{dataset}_{month}.csv.gz"
+            n,u=_csv_gz(path,columns,bucket,dataset)
+            records.append(_record(path,stage,dataset,month,columns,n,u))
+    else:
+        path=stage/dataset/f"{dataset}.csv.gz"
+        n,u=_csv_gz(path,columns,rows,dataset)
+        records.append(_record(path,stage,dataset,None,columns,n,u))
+    return records
+
+def _record(path,stage,dataset,partition,columns,n,u):
+    return {"dataset":dataset,"partition":partition,"path":path.relative_to(stage).as_posix(),
+            "row_count":n,"unique_key_count":u,"duplicate_key_count":n-u,"columns":list(columns),
+            "sha256":_sha(path),"size_bytes":path.stat().st_size,"format":"csv.gz"}
+
+def _range(col,start,end,alias=None):
+    name=f'{alias}."{col}"' if alias else f'"{col}"'
+    q=[]; a=[]
+    if start: q.append(name+">=?"); a.append(start)
+    if end: q.append(name+"<=?"); a.append(end)
+    return (" AND "+" AND ".join(q) if q else ""),a
+
+def verify_bundle(output_dir):
+    root=Path(output_dir).expanduser().resolve()
+    mp=root/"manifest.json"; cp=root/"checksums.sha256"
+    if not mp.is_file() or not cp.is_file(): raise ExportError("manifest.json or checksums.sha256 is missing")
+    manifest=json.loads(mp.read_text(encoding="utf-8"))
+    if manifest.get("contract_version")!=CONTRACT_VERSION: raise ExportError("unsupported export contract version")
+    checks={}
+    for line in cp.read_text(encoding="ascii").splitlines():
+        if line.strip():
+            digest,rel=line.split("  ",1); checks[rel]=digest
+    tested=0
+    for rel,digest in checks.items():
+        candidate=(root/rel).resolve()
+        if root not in candidate.parents: raise ExportError(f"unsafe checksum path: {rel}")
+        if not candidate.is_file() or _sha(candidate)!=digest: raise ExportError(f"checksum mismatch or missing file: {rel}")
+        tested+=1
+    for item in manifest.get("files",[]):
+        if checks.get(item["path"])!=item.get("sha256"): raise ExportError(f"manifest/checksum disagreement for {item['path']}")
+    return {"valid":True,"files_checked":tested,"datasets":len(manifest.get("datasets",[]))}
+
+def export_bundle(snapshot_db,output_dir,*,start_date=None,end_date=None,group_codes=(),instrument_ids=(),
+                  incremental=False,full_refresh=False,dry_run=False):
+    src=Path(snapshot_db).expanduser().resolve(); target=Path(output_dir).expanduser().resolve()
+    if not src.is_file(): raise FileNotFoundError(f"snapshot database not found: {src}")
+    start,end=_iso(start_date,"from-date"),_iso(end_date,"to-date")
+    if start and end and start>end: raise ValueError("from-date cannot be later than to-date")
+    if incremental and (not start or not end): raise ValueError("--incremental requires both --from-date and --to-date")
+    if incremental and (group_codes or instrument_ids): raise ValueError("--incremental cannot be combined with group or instrument filters")
+    if full_refresh and incremental: raise ValueError("--full-refresh and --incremental are mutually exclusive")
+    if target.exists() and not (full_refresh or incremental): raise FileExistsError("export directory exists; pass --full-refresh or choose a new path")
+    if incremental and not (target/"manifest.json").is_file(): raise FileNotFoundError("--incremental requires an existing export bundle")
+    conn=sqlite3.connect(src.as_uri()+"?mode=ro",uri=True); conn.row_factory=sqlite3.Row
+    try:
+        conn.execute("PRAGMA query_only=ON")
+        for required in ("companies","trading_days","company_share_counts","equity_universe"):
+            if not _exists(conn,required): raise ExportError(f"snapshot is missing required table {required}")
+        identity=_identity(conn,src); ids=_ids(conn,group_codes,instrument_ids)
+        plan={"snapshot_id":identity["snapshot_id"],"selected_eligible_ordinary_equity_count":len(ids),
+              "from_date":start,"to_date":end,"group_codes":list(group_codes),"instrument_ids":list(instrument_ids),
+              "incremental":incremental,"full_refresh":full_refresh,"source_read_only":True}
+        if dry_run: return {"dry_run":True,"plan":plan}
+        if incremental:
+            verify_bundle(target)
+            old=json.loads((target/"manifest.json").read_text(encoding="utf-8"))
+            if old.get("source_database",{}).get("database_file_name")!=identity["database_file_name"] or old.get("source_database",{}).get("schema_sha256")!=identity["schema_sha256"]:
+                raise ExportError("incremental source identity/schema changed; perform a full refresh")
+        target.parent.mkdir(parents=True,exist_ok=True)
+        stage=Path(tempfile.mkdtemp(prefix=f".{target.name}.staging-",dir=target.parent))
+        try:
+            # An incremental export is a date-scoped delta bundle. It does not
+            # rewrite or silently merge the prior bundle.
+            files=[]
+            instrument_rows=[tuple(r) for r in conn.execute("""
+                SELECT e.ins_code,COALESCE(e.symbol,c.symbol),c.name,c.cisin,e.market,e.flow,
+                       e.cgr_val_cot,e.cgr_val_cot_title,e.kind,e.decision,e.classification_reason,
+                       CASE WHEN e.decision='eligible' AND e.kind='ordinary_equity'
+                              AND e.market IN ('TSE','IFB','IFB_BASE') THEN 1 ELSE 0 END,
+                       ic.c_sec_val,ic.l_sec_val,ic.c_so_sec_val,ic.l_so_sec_val,
+                       ic.source_endpoint,ic.source_url,ic.retrieved_at,ic.raw_json
+                FROM equity_universe e LEFT JOIN companies c ON c.ins_code=e.ins_code
+                LEFT JOIN instrument_classifications ic ON ic.ins_code=e.ins_code
+                WHERE e.ins_code IN (""" + _ph(ids) + ") ORDER BY e.ins_code",ids)]
+            files+=_write_dataset(stage,"universe",INSTRUMENT_COLUMNS,instrument_rows)
+            id_clause="ins_code IN ("+_ph(ids)+")"
+            prange,pargs=_range("date",start,end,"t")
+            q="""SELECT t.ins_code,COALESCE(e.symbol,c.symbol),c.cisin,t.date,t.jalali_date,
+                   t.p_closing,t.p_last,t.p_first,t.p_min,t.p_max,t.p_yesterday,t.trades_count,
+                   t.volume,t.value,t.is_trading_day,'raw_unadjusted_official_close',
+                   CASE WHEN t.trades_count=0 AND t.p_closing IS NOT NULL THEN 'no_trade_reference'
+                        WHEN t.trades_count>0 THEN 'observed' ELSE 'unknown' END,
+                   'ClosingPrice/GetClosingPriceDailyList',t.source_url,t.retrieved_at
+                FROM trading_days t LEFT JOIN companies c ON c.ins_code=t.ins_code
+                LEFT JOIN equity_universe e ON e.ins_code=t.ins_code WHERE t.""" + id_clause.replace("ins_code","ins_code") + prange + " ORDER BY t.date,t.ins_code"
+            # Remove the alias prefix inserted by id_clause: qualify only the date.
+            q=q.replace("WHERE t.ins_code IN","WHERE t.ins_code IN")
+            files+=_write_dataset(stage,"prices",PRICE_COLUMNS,conn.execute(q,list(ids)+pargs),True,3)
+            srange,sargs=_range("date",start,end,"s")
+            q="""SELECT s.ins_code,COALESCE(e.symbol,c.symbol),c.cisin,s.date,s.total_shares,
+                   s.previous_total_shares,s.total_shares_change,s.effective_date,
+                   CASE WHEN s.basis='dated_instrument_history' AND s.data_available=1 AND s.total_shares>0 THEN 'observed'
+                        WHEN s.basis='bracketed_equal_samples' THEN 'bracketed_equal_samples'
+                        WHEN s.basis='unavailable' OR s.data_available=0 THEN 'unavailable'
+                        ELSE 'unknown' END,
+                   s.basis,s.data_available,s.source,s.source_url,s.retrieved_at,s.note
+                FROM company_share_counts s LEFT JOIN companies c ON c.ins_code=s.ins_code
+                LEFT JOIN equity_universe e ON e.ins_code=s.ins_code
+                WHERE s.ins_code IN (""" + _ph(ids) + ")" + srange.replace('"date"','s."date"') + " ORDER BY s.date,s.ins_code"
+            files+=_write_dataset(stage,"shares",SHARE_COLUMNS,conn.execute(q,list(ids)+sargs),True,3)
+
+            if _exists(conn,"corporate_actions"):
+                acols=_cols(conn,"corporate_actions")
+                selects=["a.ins_code","COALESCE(e.symbol,c.symbol)",_expr(acols,"date","date_gregorian"),
+                    _expr(acols,"event_date"),_expr(acols,"effective_date"),_expr(acols,"action_type","raw_event_type"),
+                    _expr(acols,"old_total_shares"),_expr(acols,"new_total_shares"),_expr(acols,"share_change_amount"),
+                    _expr(acols,"ratio","reported_ratio"),
+                    """CASE WHEN a.source_endpoint='Instrument/GetInstrumentShareChange' THEN 'share_change_feed'
+                            WHEN a.source_endpoint='Instrument/GetInstrumentHistory' THEN 'dated_share_derived'
+                            WHEN a.source_endpoint='ClosingPrice/GetPriceAdjustList' THEN 'price_adjustment_feed'
+                            ELSE 'unknown' END AS source_category""",
+                    "a.source_endpoint","a.source_url",_expr(acols,"verification_status"),_expr(acols,"detail"),
+                    _expr(acols,"notes"),"a.retrieved_at"]
+                q="SELECT "+",".join(selects)+" FROM corporate_actions a LEFT JOIN companies c ON c.ins_code=a.ins_code LEFT JOIN equity_universe e ON e.ins_code=a.ins_code WHERE a.ins_code IN ("+_ph(ids)+") ORDER BY a.date,a.ins_code,a.action_type,a.source_endpoint"
+                files+=_write_dataset(stage,"corporate_actions",ACTION_COLUMNS,conn.execute(q,ids))
+            else: files+=_write_dataset(stage,"corporate_actions",ACTION_COLUMNS,[])
+            if _exists(conn,"price_adjustment_observations"):
+                q="""SELECT p.ins_code,COALESCE(e.symbol,c.symbol),p.date,p.p_closing_adjusted,
+                           p.p_closing_not_adjusted,p.corporate_type_code,p.source_url,p.raw_json,
+                           p.retrieved_at,NULL
+                    FROM price_adjustment_observations p LEFT JOIN companies c ON c.ins_code=p.ins_code
+                    LEFT JOIN equity_universe e ON e.ins_code=p.ins_code WHERE p.ins_code IN (""" + _ph(ids)+") ORDER BY p.date,p.ins_code"
+                files+=_write_dataset(stage,"price_adjustments",ADJUSTMENT_COLUMNS,conn.execute(q,ids))
+            else: files+=_write_dataset(stage,"price_adjustments",ADJUSTMENT_COLUMNS,[])
+            if _exists(conn,"dividend_notices"):
+                q="""SELECT d.ins_code,COALESCE(e.symbol,c.symbol),d.source_notice_id,d.title,d.announcement_date,
+                           d.assembly_date,d.ex_date,d.payment_date,d.dps,d.source_url,d.approval_status,
+                           d.verification_status,d.revision_of,d.raw_json,d.retrieved_at
+                    FROM dividend_notices d LEFT JOIN companies c ON c.ins_code=d.ins_code
+                    LEFT JOIN equity_universe e ON e.ins_code=d.ins_code WHERE d.ins_code IN (""" + _ph(ids)+") ORDER BY d.announcement_date,d.ins_code,d.source_notice_id"
+                drange,dargs=_range("announcement_date",start,end,"d")
+                q=q.replace(" ORDER BY d.announcement_date",drange+" ORDER BY d.announcement_date")
+                files+=_write_dataset(stage,"dividend_notices",DIVIDEND_COLUMNS,conn.execute(q,list(ids)+dargs))
+            else: files+=_write_dataset(stage,"dividend_notices",DIVIDEND_COLUMNS,[])
+            if _exists(conn,"data_gaps"):
+                q="SELECT id,ins_code,id_scheme,shareholder_id,date_from,date_to,data_available,reason,endpoint,created_at FROM data_gaps WHERE ins_code IN ("+_ph(ids)+") ORDER BY date_from,ins_code,id"
+                files+=_write_dataset(stage,"quality",GAP_COLUMNS,conn.execute(q,ids))
+            else: files+=_write_dataset(stage,"quality",GAP_COLUMNS,[])
+            if _exists(conn,"collection_coverage"):
+                q="SELECT ins_code,endpoint,request_key,status,rows,detail,updated_at FROM collection_coverage WHERE ins_code IN ("+_ph(ids)+") ORDER BY ins_code,endpoint,request_key"
+                coverage=[dict(r) for r in conn.execute(q,ids)]
+            else: coverage=[]
+            coverage_path=stage/"quality"/"coverage.json"; coverage_path.parent.mkdir(parents=True,exist_ok=True)
+            coverage_data={"source":"collection_coverage","rows":len(coverage),"status_counts":dict(Counter(r["status"] for r in coverage)),"records":coverage}
+            coverage_path.write_text(json.dumps(coverage_data,ensure_ascii=False,indent=2)+"\n",encoding="utf-8")
+            files.append({"dataset":"coverage","partition":None,"path":coverage_path.relative_to(stage).as_posix(),"row_count":len(coverage),"unique_key_count":len(coverage),"duplicate_key_count":0,"columns":COVERAGE_COLUMNS,"sha256":_sha(coverage_path),"size_bytes":coverage_path.stat().st_size,"format":"json"})
+            categories=[dict(r) for r in conn.execute("SELECT market,kind,decision,COUNT(*) AS instruments FROM equity_universe GROUP BY market,kind,decision ORDER BY market,kind,decision")]
+            eligible=int(conn.execute("SELECT COUNT(*) FROM equity_universe WHERE decision='eligible' AND kind='ordinary_equity' AND market IN ('TSE','IFB','IFB_BASE')").fetchone()[0])
+            class_count=class_covered=0
+            if _exists(conn,"instrument_classifications"):
+                class_count=int(conn.execute("SELECT COUNT(*) FROM instrument_classifications").fetchone()[0])
+                class_covered=int(conn.execute("""SELECT COUNT(*) FROM instrument_classifications ic JOIN equity_universe e ON e.ins_code=ic.ins_code WHERE e.decision='eligible' AND e.kind='ordinary_equity' AND e.market IN ('TSE','IFB','IFB_BASE') AND ic.c_sec_val IS NOT NULL AND TRIM(ic.c_sec_val)<>''""").fetchone()[0])
+            recon={"scope":"operational source snapshot; not reference-file reconciliation","universe_categories":categories,"eligible_ordinary_equity_count":eligible,"eligible_with_current_sector_code":class_covered,"eligible_missing_current_sector_code":max(0,eligible-class_covered),"all_instrument_classification_rows":class_count,"historical_membership_status":"not_supplied_by_current_classification_snapshot"}
+            rp=stage/"quality"/"reconciliation.json"; rp.parent.mkdir(parents=True,exist_ok=True); rp.write_text(json.dumps(recon,ensure_ascii=False,indent=2)+"\n",encoding="utf-8")
+            files.append({"dataset":"reconciliation","partition":None,"path":rp.relative_to(stage).as_posix(),"row_count":len(categories),"unique_key_count":len(categories),"duplicate_key_count":0,"columns":[],"sha256":_sha(rp),"size_bytes":rp.stat().st_size,"format":"json"})
+            totals={}
+            for item in files: totals[item["dataset"]]=totals.get(item["dataset"],0)+item["row_count"]
+            manifest={"contract_version":CONTRACT_VERSION,"export_created_at":datetime.now(timezone.utc).isoformat(),
+                "export_mode":"incremental_delta" if incremental else "full","source_repository_commit":os.getenv("GITHUB_SHA") or None,
+                "source_database":identity,"query":{"from_date":start,"to_date":end,"group_codes":list(group_codes),"instrument_ids":list(instrument_ids),
+                "universe_policy":"stored eligible ordinary_equity in TSE/IFB/IFB_BASE","price_basis":"raw_unadjusted_official_close",
+                "shares_basis":"dated_instrument_history is observed; bracketed samples and unavailable remain distinct",
+                "classification_basis":"current snapshot only; not historical membership","corporate_action_policy":"raw evidence only",
+                "dividend_policy":"notice discovery only; no Ex-date or verified dividend inferred"},
+                "instrument_count":len(instrument_rows),"eligible_ordinary_equity_count":eligible,
+                "selected_eligible_ordinary_equity_count":len(ids),"dataset_row_counts":totals,"datasets":files,
+                "files":[{k:item[k] for k in ("path","sha256","size_bytes","row_count")} for item in files],
+                "numeric_encoding":"UTF-8 CSV text; NULL is empty field; no application rounding",
+                "date_encoding":"Gregorian ISO YYYY-MM-DD; Jalali date retained separately when sourced",
+                "currency":"not inferred; values retain source units",
+                "known_non_equivalences":["current classification is not historical membership","bracketed_equal_samples is not an observed share count","dividend_notices are not verified dividend events","corporate_actions and price adjustments are not automatically verified events"]}
+            mp=stage/"manifest.json"; mp.write_text(json.dumps(manifest,ensure_ascii=False,indent=2)+"\n",encoding="utf-8")
+            sums=[(item["sha256"],item["path"]) for item in files]+[(_sha(mp),"manifest.json")]
+            (stage/"checksums.sha256").write_text("".join(f"{h}  {p}\n" for h,p in sorted(sums,key=lambda x:x[1])),encoding="ascii")
+            if target.exists():
+                backup=target.with_name(target.name+".previous")
+                if backup.exists(): shutil.rmtree(backup)
+                target.rename(backup)
+                try: stage.rename(target)
+                except BaseException: backup.rename(target); raise
+                shutil.rmtree(backup)
+            else: stage.rename(target)
+            return {"dry_run":False,"output_dir":str(target),"snapshot_id":identity["snapshot_id"],
+                    "selected_eligible_ordinary_equity_count":len(ids),"dataset_row_counts":totals,
+                    "manifest_sha256":_sha(target/"manifest.json")}
+        finally:
+            if stage.exists(): shutil.rmtree(stage,ignore_errors=True)
+    finally:
+        conn.close()
