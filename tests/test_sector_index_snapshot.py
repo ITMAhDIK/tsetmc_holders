@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import sqlite3
 from pathlib import Path
 
@@ -88,6 +89,10 @@ def test_scoped_snapshot_copies_only_required_universe_rows_and_keeps_source_rea
         assert conn.execute("SELECT COUNT(*) FROM equity_universe").fetchone()[0]==2
         assert conn.execute("SELECT COUNT(*) FROM companies").fetchone()[0]==2
         assert conn.execute("PRAGMA journal_mode").fetchone()[0]=="delete"
+        meta=dict(conn.execute("SELECT key,value FROM _sector_index_snapshot_meta"))
+        assert json.loads(meta["source_snapshot_id"])
+        assert meta["snapshot_type"]=="scoped_eligible_ordinary_equity"
+        assert meta["source_schema_sha256"]
     assert source.stat().st_size==before
 
 
