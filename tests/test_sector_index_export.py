@@ -1,0 +1,264 @@
+from __future__ import annotations
+
+import csv
+import gzip
+import hashlib
+import json
+import sqlite3
+from pathlib import Path
+
+import pytest
+
+from sector_index_export import ExportError, export_bundle, verify_bundle
+
+
+INS = "1234567890123456"
+
+
+def make_snapshot(path: Path) -> None:
+    con = sqlite3.connect(path)
+    con.executescript("""
+    CREATE TABLE companies (
+        ins_code TEXT PRIMARY KEY, symbol TEXT NOT NULL, symbol_normalized TEXT,
+        name TEXT, cisin TEXT, total_shares_current INTEGER, source_url TEXT,
+        retrieved_at TEXT, price_depth_note TEXT
+    );
+    CREATE TABLE equity_universe (
+        ins_code TEXT PRIMARY KEY, symbol TEXT, symbol_normalized TEXT, name TEXT,
+        cisin TEXT, market TEXT NOT NULL, kind TEXT NOT NULL, decision TEXT NOT NULL,
+        exclusion_category TEXT, flow_title TEXT, cgr_val_cot TEXT, etf_issued_units INTEGER,
+        nav NUMERIC, info_status TEXT, discovered_at TEXT, updated_at TEXT,
+        flow INTEGER, cgr_val_cot_title TEXT, classification_reason TEXT
+    );
+    CREATE TABLE instrument_classifications (
+        ins_code TEXT PRIMARY KEY, c_sec_val TEXT, l_sec_val TEXT, c_so_sec_val TEXT,
+        l_so_sec_val TEXT, source_endpoint TEXT NOT NULL, source_url TEXT NOT NULL,
+        raw_json TEXT, retrieved_at TEXT NOT NULL
+    );
+    CREATE TABLE trading_days (
+        ins_code TEXT NOT NULL, date TEXT NOT NULL, jalali_date TEXT NOT NULL,
+        is_trading_day INTEGER NOT NULL, p_closing NUMERIC, p_last NUMERIC,
+        p_first NUMERIC, p_min NUMERIC, p_max NUMERIC, p_yesterday NUMERIC,
+        trades_count INTEGER, volume NUMERIC, value NUMERIC, source_url TEXT,
+        retrieved_at TEXT, PRIMARY KEY(ins_code,date)
+    );
+    CREATE TABLE company_share_counts (
+        ins_code TEXT NOT NULL, date TEXT NOT NULL, total_shares INTEGER,
+        previous_total_shares INTEGER, total_shares_change INTEGER, basis TEXT NOT NULL,
+        data_available INTEGER NOT NULL DEFAULT 1, effective_date TEXT, source TEXT,
+        source_url TEXT, retrieved_at TEXT, note TEXT, PRIMARY KEY(ins_code,date)
+    );
+    CREATE TABLE corporate_actions (
+        ins_code TEXT NOT NULL, date TEXT NOT NULL, jalali_date TEXT,
+        action_type TEXT NOT NULL, old_total_shares INTEGER, new_total_shares INTEGER,
+        ratio NUMERIC, detail TEXT, source_endpoint TEXT NOT NULL, source_url TEXT,
+        retrieved_at TEXT, event_date TEXT, effective_date TEXT,
+        share_change_amount INTEGER, source TEXT, verification_status TEXT, notes TEXT,
+        PRIMARY KEY(ins_code,date,action_type,source_endpoint)
+    );
+    CREATE TABLE price_adjustment_observations (
+        ins_code TEXT NOT NULL, date TEXT NOT NULL, p_closing_adjusted NUMERIC,
+        p_closing_not_adjusted NUMERIC, corporate_type_code TEXT, source_url TEXT NOT NULL,
+        raw_json TEXT NOT NULL, retrieved_at TEXT NOT NULL, PRIMARY KEY(ins_code,date)
+    );
+    CREATE TABLE dividend_notices (
+        ins_code TEXT NOT NULL, source_notice_id TEXT NOT NULL, title TEXT NOT NULL,
+        announcement_date TEXT, assembly_date TEXT, ex_date TEXT, payment_date TEXT,
+        dps NUMERIC, source_url TEXT NOT NULL, approval_status TEXT NOT NULL DEFAULT 'unverified',
+        verification_status TEXT NOT NULL DEFAULT 'notice_discovered', revision_of TEXT,
+        raw_json TEXT, retrieved_at TEXT NOT NULL, PRIMARY KEY(ins_code,source_notice_id)
+    );
+    CREATE TABLE data_gaps (
+        id INTEGER PRIMARY KEY, ins_code TEXT NOT NULL, id_scheme TEXT, shareholder_id INTEGER,
+        date_from TEXT, date_to TEXT, data_available INTEGER NOT NULL DEFAULT 0,
+        reason TEXT NOT NULL, endpoint TEXT, created_at TEXT
+    );
+    CREATE TABLE collection_coverage (
+        ins_code TEXT NOT NULL, endpoint TEXT NOT NULL, request_key TEXT NOT NULL,
+        status TEXT NOT NULL, rows INTEGER, detail TEXT, updated_at TEXT,
+        PRIMARY KEY(ins_code,endpoint,request_key)
+    );
+    """)
+    con.execute(
+        "INSERT INTO companies VALUES (?,?,?,?,?,?,?,?,?)",
+        (INS, "نماد", "نماد", "شرکت آزمون", "IR123", 1000, "https://tsetmc.com/company", "2026-12-01T12:00:00Z", None),
+    )
+    con.execute(
+        "INSERT INTO companies VALUES (?,?,?,?,?,?,?,?,?)",
+        ("9999999999999999", "صندوق", "صندوق", "صندوق آزمون", "IR999", 5000, None, None, None),
+    )
+    con.execute(
+        "INSERT INTO equity_universe VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (INS,"نماد","نماد","شرکت آزمون","IR123","TSE","ordinary_equity","eligible",None,
+         "تابلوی اصلی","10",None,None,"ok","2026-12-01","2026-12-01",1,"تابلوی اصلی","verified ordinary share"),
+    )
+    con.execute(
+        "INSERT INTO equity_universe VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        ("9999999999999999","صندوق","صندوق","صندوق آزمون","IR999","TSE","investment_fund","excluded",
+         "investment_fund","تابلوی اصلی","10",None,None,"ok","2026-12-01","2026-12-01",1,"تابلوی اصلی","fund excluded"),
+    )
+    con.execute(
+        "INSERT INTO instrument_classifications VALUES (?,?,?,?,?,?,?,?,?)",
+        (INS,"10","گروه آزمون","101","زیرگروه آزمون","Instrument/GetInstrumentIdentity",
+         "https://cdn.tsetmc.com/identity", "{}", "2026-12-01T00:00:00Z"),
+    )
+    con.execute(
+        "INSERT INTO trading_days VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (INS,"2026-12-01","1405-09-10",1,125.5,126,124,123,127,120,10,1000,125000,
+         "https://cdn.tsetmc.com/prices","2026-12-01T12:00:00Z"),
+    )
+    con.executemany(
+        "INSERT INTO company_share_counts VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+        [
+            (INS,"2026-12-01",1000,None,None,"dated_instrument_history",1,"2026-12-01",
+             "TSETMC Instrument/GetInstrumentHistory","https://cdn.tsetmc.com/shares",
+             "2026-12-01T12:00:00Z",None),
+            (INS,"2026-12-02",1100,1000,100,"bracketed_equal_samples",1,None,
+             "TSETMC Instrument/GetInstrumentHistory","https://cdn.tsetmc.com/shares",
+             "2026-12-02T12:00:00Z","interpolated; not observed"),
+            (INS,"2026-12-03",None,1100,None,"unavailable",0,None,
+             "TSETMC Instrument/GetInstrumentHistory","https://cdn.tsetmc.com/shares",
+             "2026-12-03T12:00:00Z","endpoint unavailable"),
+        ],
+    )
+    con.execute(
+        "INSERT INTO corporate_actions VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (INS,"2026-12-01",None,"capital_increase",1000,1100,1.1,
+         "the feed does not identify the economics","Instrument/GetInstrumentShareChange",
+         "https://cdn.tsetmc.com/actions","2026-12-01T12:00:00Z","2026-12-01","2026-12-01",
+         100,"TSETMC feed","source_feed","not certified"),
+    )
+    con.execute(
+        "INSERT INTO price_adjustment_observations VALUES (?,?,?,?,?,?,?,?)",
+        (INS,"2026-12-01",120,125,"3","https://cdn.tsetmc.com/adjustments","{}","2026-12-01T12:00:00Z"),
+    )
+    con.execute(
+        "INSERT INTO dividend_notices VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (INS,"notice-1","سود نقدی","2026-12-01",None,None,None,5,
+         "https://codal.ir/report","unverified","notice_discovered",None,"{}","2026-12-01T12:00:00Z"),
+    )
+    con.execute(
+        "INSERT INTO data_gaps VALUES (?,?,?,?,?,?,?,?,?,?)",
+        (1,INS,None,None,"2026-12-02","2026-12-02",0,"not collected","instrument_history","2026-12-03T00:00:00Z"),
+    )
+    con.execute(
+        "INSERT INTO collection_coverage VALUES (?,?,?,?,?,?,?)",
+        (INS,"instrument_history","2026-12-03","failed",0,"connection timeout","2026-12-03T00:00:00Z"),
+    )
+    con.commit()
+    con.close()
+
+
+def read_gzip_csv(path: Path):
+    with gzip.open(path, "rt", encoding="utf-8", newline="") as stream:
+        return list(csv.DictReader(stream))
+
+
+def test_export_is_read_only_and_preserves_source_evidence(tmp_path):
+    source = tmp_path / "snapshot.sqlite"
+    make_snapshot(source)
+    before = hashlib.sha256(source.read_bytes()).hexdigest()
+    output = tmp_path / "bundle"
+
+    result = export_bundle(source, output)
+
+    after = hashlib.sha256(source.read_bytes()).hexdigest()
+    assert before == after
+    assert result["selected_eligible_ordinary_equity_count"] == 1
+    assert verify_bundle(output)["valid"] is True
+
+    universe_file = output / "universe" / "universe.csv.gz"
+    universe = read_gzip_csv(universe_file)
+    assert len(universe) == 2
+    assert {row["instrument_type"] for row in universe} == {"ordinary_equity", "investment_fund"}
+
+    share_file = next((output / "shares").glob("*.csv.gz"))
+    shares = read_gzip_csv(share_file)
+    assert [row["availability_status"] for row in shares] == [
+        "observed", "bracketed_equal_samples", "unavailable"
+    ]
+    assert shares[1]["observation_basis"] == "bracketed_equal_samples"
+    assert shares[1]["total_shares"] == "1100"
+
+    action_file = output / "corporate_actions" / "corporate_actions.csv.gz"
+    action = read_gzip_csv(action_file)[0]
+    assert action["raw_event_type"] == "capital_increase"
+    assert action["verification_status"] == "source_feed"
+    assert action["source_category"] == "share_change_feed"
+
+    adjustment_file = output / "price_adjustments" / "price_adjustments.csv.gz"
+    assert len(read_gzip_csv(adjustment_file)) == 1
+
+    dividend_file = output / "dividend_notices" / "dividend_notices.csv.gz"
+    dividend = read_gzip_csv(dividend_file)[0]
+    assert dividend["ex_date"] == ""
+    assert dividend["verification_status"] == "notice_discovered"
+
+    manifest = json.loads((output / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["eligible_ordinary_equity_count"] == 1
+    assert manifest["instrument_count"] == 2
+    assert manifest["source_database"]["journal_mode"] in {"delete", "wal"}
+
+
+def test_dry_run_does_not_create_output(tmp_path):
+    source = tmp_path / "snapshot.sqlite"
+    make_snapshot(source)
+    output = tmp_path / "no-output"
+
+    result = export_bundle(source, output, dry_run=True)
+
+    assert result["dry_run"] is True
+    assert not output.exists()
+
+
+def test_date_bounds_and_incremental_bundle_rules(tmp_path):
+    source = tmp_path / "snapshot.sqlite"
+    make_snapshot(source)
+    output = tmp_path / "bundle"
+
+    export_bundle(source, output, start_date="2026-12-02", end_date="2026-12-03")
+    share_file = next((output / "shares").glob("*.csv.gz"))
+    shares = read_gzip_csv(share_file)
+    assert [row["date_gregorian"] for row in shares] == ["2026-12-02", "2026-12-03"]
+
+    with pytest.raises(ValueError, match="requires both"):
+        export_bundle(source, tmp_path / "delta", incremental=True)
+    with pytest.raises(ValueError, match="cannot be combined"):
+        export_bundle(
+            source, tmp_path / "delta", incremental=True,
+            start_date="2026-12-01", end_date="2026-12-31",
+            instrument_ids=[INS],
+        )
+    with pytest.raises(FileExistsError, match="immutable delta"):
+        export_bundle(
+            source, output, incremental=True,
+            start_date="2026-12-01", end_date="2026-12-31",
+        )
+
+
+def test_checksum_corruption_is_rejected(tmp_path):
+    source = tmp_path / "snapshot.sqlite"
+    make_snapshot(source)
+    output = tmp_path / "bundle"
+    export_bundle(source, output)
+
+    price_file = next((output / "prices").glob("*.csv.gz"))
+    price_file.write_bytes(price_file.read_bytes() + b"x")
+    with pytest.raises(ExportError, match="checksum"):
+        verify_bundle(output)
+
+
+def test_full_refresh_does_not_delete_preexisting_rollback_directory(tmp_path):
+    source = tmp_path / "snapshot.sqlite"
+    make_snapshot(source)
+    output = tmp_path / "bundle"
+    make_snapshot(output)
+    previous = output.with_name(output.name + ".previous")
+    previous.mkdir()
+    sentinel = previous / "keep.txt"
+    sentinel.write_text("preserve")
+
+    with pytest.raises(FileExistsError, match="rollback directory"):
+        export_bundle(source, output, full_refresh=True)
+
+    assert sentinel.read_text() == "preserve"
