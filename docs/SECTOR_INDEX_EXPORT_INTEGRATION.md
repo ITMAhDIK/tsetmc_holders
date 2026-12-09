@@ -4,9 +4,13 @@
 
 This branch adds a read-only export foundation over persisted TSETMC/CODAL records. It does not start collectors, issue network requests, run migrations, or write to the source database. It does not change shareholder history, ownership or portfolio behaviour.
 
-The exporter deliberately requires an operator-prepared SQLite snapshot file. It does not infer or open the operational database path, create a full backup automatically, or hold a long read transaction on the live WAL database. Before a production snapshot is made, the operator must freshly inspect disk capacity, active writers, current WAL size, backup destination capacity and checkpoint behaviour. Use SQLite's supported online backup API against a read-only source connection and write the destination to a separately approved location. Do not copy only the main database file while WAL is active. Do not run a full 11 GB backup on the production filesystem merely because the exporter accepts a snapshot path.
+The exporter requires an operator-prepared SQLite snapshot, but does **not** require a full copy of the 11 GB source database. The new `tools/create_sector_index_snapshot.py` utility creates a scoped snapshot containing the full small `equity_universe`, associated company/classification rows, and only eligible ordinary-equity prices, dated share counts, events, adjustments, notices, gaps and coverage. It copies table DDL and rows in bounded batches; it does not copy shareholder histories, HTTP cache or unrelated records.
 
-The export command opens the supplied snapshot using SQLite URI mode=ro and PRAGMA query_only=ON. It starts a read transaction on that snapshot and writes only the bundle output directory.
+The utility opens the operational DB through SQLite URI `mode=ro`, sets `query_only`, and pins one read transaction so the copied tables share a consistent point-in-time view. It monitors maximum read time and source WAL growth and aborts without publishing a snapshot when either limit is exceeded. It checks destination free space, writes a temporary snapshot on the destination filesystem, runs `PRAGMA integrity_check` on that new snapshot, then atomically renames it to a new destination path. It refuses to overwrite existing files. It does not run a production checkpoint or modify source settings.
+
+A consistent scoped read still holds a reader snapshot while it runs. Before using it on Production, inspect host load, active writers, WAL size, destination disk capacity and checkpoint behaviour; run off-peak with conservative time/WAL limits and stop if growth or time exceeds the configured bound. A source transaction that aborts is closed, allowing normal checkpoint progress to resume. Do not copy only the main database file while WAL is active, and do not run the helper until runtime paths and free-space constraints are freshly verified.
+
+The export command then opens the supplied **scoped snapshot** using SQLite URI `mode=ro` and `PRAGMA query_only=ON`. It starts a read transaction on that compact snapshot and writes only the bundle output directory.
 
 ## Contract v1.0
 
@@ -16,10 +20,12 @@ Bundle layout:
 
 - manifest.json
 - checksums.sha256
-- universe/universe.csv.gz
+- universe/universe.csv.gz (the complete stored universe: eligible, excluded and review)
+- classifications/classifications.csv.gz (current classification snapshot only)
+- unresolved_classification/unresolved_classification.csv.gz (exact eligible ordinary IDs without a current industry code)
 - prices/prices_YYYYMM.csv.gz
 - shares/shares_YYYYMM.csv.gz
-- shares_asof/shares_asof_YYYYMM.csv.gz
+- shares_asof/shares_asof_YYYYMM.csv.gz (one row per selected price observation)
 - corporate_actions/corporate_actions.csv.gz
 - price_adjustments/price_adjustments.csv.gz
 - dividend_notices/dividend_notices.csv.gz
@@ -65,15 +71,21 @@ dividend_notices exports CODAL notice discovery records only. A parsed DPS with 
 
 ### Quality, coverage and reconciliation
 
-quality/quality.csv.gz retains source data_gaps. quality/coverage.json retains per-instrument collection_coverage. quality/reconciliation.json reports the stored universe categories, ordinary-equity count and missing current sector classification count. These are snapshot-scoped reports, not historical membership coverage certification.
+quality/quality.csv.gz retains source data_gaps. quality/coverage.json retains per-instrument collection_coverage. quality/reconciliation.json reports the stored universe categories, total eligible ordinary-equity count, number of selected instruments, current group count, missing current classification count, issued-share basis counts, price dates with no observed shares as-of, action verification labels, dividend notice counts, and coverage status counts. These are snapshot-scoped reports, not historical membership coverage certification. The exact unresolved IDs and identifying fields are also exported to `unresolved_classification/unresolved_classification.csv.gz`.
 
 ## CLI
 
 The command accepts only a caller-prepared snapshot. It never defaults to a live production path.
 
+First create a **scoped** snapshot after an operator has checked production load, WAL growth and free disk space:
+
+    python tools/create_sector_index_snapshot.py --source-db /srv/tloomberg/source/tsetmc_holdings.sqlite --destination-db /safe/snapshots/sector-index-source.sqlite --minimum-free-gib 1.0 --max-read-seconds 600 --max-wal-growth-mib 256
+
+Then run the exporter against that scoped copy.
+
 Dry-run:
 
-    python main.py --export-sector-index-data --sector-index-snapshot-db /safe/snapshots/market.sqlite --sector-index-output-dir output/sector_index_export/v1 --sector-index-dry-run
+    python main.py --export-sector-index-data --sector-index-snapshot-db /safe/snapshots/sector-index-source.sqlite --sector-index-output-dir output/sector_index_export/v1 --sector-index-dry-run
 
 Full export:
 
@@ -91,10 +103,18 @@ An incremental invocation creates an immutable date-scoped delta bundle in a new
 
 ## Known limitations
 
-- This implementation has not inspected the live production server or its active database paths.
-- It has not created a production backup or snapshot.
+- This implementation has not inspected the live production server or verified active source/Sidecar paths.
+- The scoped snapshot utility is implemented and synthetically tested; it has not been run against Production.
 - It has not run a full export against the production data.
 - It does not acquire missing price, share, classification, corporate-action or dividend records.
 - It does not create historical sector membership.
 - It does not certify corporate action economics or cash dividends.
 - It does not publish or calculate sector indices.
+
+## Numeric precision and units caveat
+
+The source repository's `utils.numbers.db_num()` converts non-integral `Decimal` values to Python `float` before persisting them into SQLite. The exporter adds no further rounding and preserves the values it reads, but it cannot recover precision already lost upstream. The manifest therefore declares the raw TSETMC price scale as preserved and explicitly sets `unit_verification_status=unverified`; currency is not inferred. This export is a data-transfer artifact, not a price-unit certification.
+
+## Focused snapshot tests
+
+The synthetic snapshot test verifies that eligible-only time series are copied while the full small operational universe is retained, that the source file remains unchanged, and that the scoped result passes SQLite integrity checking. It is not a live-server or production-database test.
