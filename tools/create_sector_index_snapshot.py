@@ -9,6 +9,7 @@ integrity check.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import shutil
@@ -16,6 +17,7 @@ import sqlite3
 import sys
 import tempfile
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 UNIVERSE_TABLES = ("companies", "equity_universe", "instrument_classifications")
@@ -198,6 +200,19 @@ def create_scoped_snapshot(
         source_page_count = int(read_conn.execute("PRAGMA page_count").fetchone()[0])
         source_page_size = int(read_conn.execute("PRAGMA page_size").fetchone()[0])
         source_user_version = int(read_conn.execute("PRAGMA user_version").fetchone()[0])
+        source_file_stat = source.stat()
+        source_schema_rows = read_conn.execute(
+            "SELECT type,name,sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY type,name"
+        ).fetchall()
+        source_schema_sha = hashlib.sha256(
+            json.dumps([tuple(row) for row in source_schema_rows],ensure_ascii=False,separators=(",",":")).encode("utf-8")
+        ).hexdigest()
+        source_identity_seed = (
+            f"{source_file_stat.st_size}:{source_file_stat.st_mtime_ns}:"
+            f"{source_page_count}:{source_page_size}:{source_user_version}:"
+            f"{source_schema_sha}:{initial_wal_size}"
+        )
+        source_snapshot_id = hashlib.sha256(source_identity_seed.encode("ascii")).hexdigest()
         missing = [name for name in REQUIRED_TABLES if not _table_exists(read_conn, name)]
         if missing:
             raise SnapshotError(f"source is missing required tables: {', '.join(missing)}")
@@ -256,6 +271,39 @@ def create_scoped_snapshot(
                 )
 
             write_conn.execute(f"PRAGMA user_version={source_user_version}")
+            final_wal_size = _wal_size(source)
+            wal_growth = max(0, final_wal_size - initial_wal_size)
+            source_elapsed = time.monotonic() - started
+            if source_elapsed > max_read_seconds or wal_growth > max_wal_growth_bytes:
+                raise SnapshotError("read/WAL guard was exceeded before finalizing the scoped snapshot")
+            snapshot_meta = {
+                "snapshot_type": "scoped_eligible_ordinary_equity",
+                "source_snapshot_id": source_snapshot_id,
+                "source_filename": source.name,
+                "source_file_size_bytes": source_file_stat.st_size,
+                "source_file_mtime_ns": source_file_stat.st_mtime_ns,
+                "source_schema_sha256": source_schema_sha,
+                "source_user_version": source_user_version,
+                "source_page_count": source_page_count,
+                "source_page_size": source_page_size,
+                "source_journal_mode": journal_mode,
+                "source_wal_start_bytes": initial_wal_size,
+                "source_wal_snapshot_bytes": final_wal_size,
+                "source_wal_growth_bytes": wal_growth,
+                "source_read_seconds": round(source_elapsed,3),
+                "universe_instrument_count": len(universe_ids),
+                "eligible_ordinary_equity_count": len(eligible_ids),
+                "copied_rows_by_table": counts,
+                "snapshot_created_at": datetime.now(timezone.utc).isoformat(),
+            }
+            write_conn.execute(
+                "CREATE TABLE _sector_index_snapshot_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)"
+            )
+            write_conn.executemany(
+                "INSERT INTO _sector_index_snapshot_meta(key,value) VALUES (?,?)",
+                [(key,json.dumps(value,ensure_ascii=False,sort_keys=True) if isinstance(value,(dict,list)) else str(value))
+                 for key,value in snapshot_meta.items()],
+            )
             write_conn.commit()
             integrity = str(write_conn.execute("PRAGMA integrity_check").fetchone()[0])
             if integrity != "ok":
