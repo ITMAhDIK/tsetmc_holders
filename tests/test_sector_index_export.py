@@ -180,6 +180,14 @@ def test_export_is_read_only_and_preserves_source_evidence(tmp_path):
     assert shares[1]["observation_basis"] == "bracketed_equal_samples"
     assert shares[1]["total_shares"] == "1100"
 
+    asof_file = next((output / "shares_asof").glob("*.csv.gz"))
+    asof = read_gzip_csv(asof_file)
+    assert len(asof) == 1
+    assert asof[0]["availability_status"] == "observed_asof"
+    assert asof[0]["observation_date"] == "2026-12-01"
+    assert asof[0]["age_trading_sessions"] == "0"
+    assert asof[0]["observation_basis"] == "dated_instrument_history"
+
     action_file = output / "corporate_actions" / "corporate_actions.csv.gz"
     action = read_gzip_csv(action_file)[0]
     assert action["raw_event_type"] == "capital_increase"
