@@ -156,10 +156,11 @@ def export_bundle(snapshot_db,output_dir,*,start_date=None,end_date=None,group_c
     if incremental and (group_codes or instrument_ids): raise ValueError("--incremental cannot be combined with group or instrument filters")
     if full_refresh and incremental: raise ValueError("--full-refresh and --incremental are mutually exclusive")
     if target.exists() and not (full_refresh or incremental): raise FileExistsError("export directory exists; pass --full-refresh or choose a new path")
-    if incremental and not (target/"manifest.json").is_file(): raise FileNotFoundError("--incremental requires an existing export bundle")
+    if incremental and target.exists(): raise FileExistsError("--incremental writes a new immutable delta bundle; choose a new output directory")
     conn=sqlite3.connect(src.as_uri()+"?mode=ro",uri=True); conn.row_factory=sqlite3.Row
     try:
         conn.execute("PRAGMA query_only=ON")
+        conn.execute("BEGIN")
         for required in ("companies","trading_days","company_share_counts","equity_universe"):
             if not _exists(conn,required): raise ExportError(f"snapshot is missing required table {required}")
         identity=_identity(conn,src); ids=_ids(conn,group_codes,instrument_ids)
@@ -167,11 +168,7 @@ def export_bundle(snapshot_db,output_dir,*,start_date=None,end_date=None,group_c
               "from_date":start,"to_date":end,"group_codes":list(group_codes),"instrument_ids":list(instrument_ids),
               "incremental":incremental,"full_refresh":full_refresh,"source_read_only":True}
         if dry_run: return {"dry_run":True,"plan":plan}
-        if incremental:
-            verify_bundle(target)
-            old=json.loads((target/"manifest.json").read_text(encoding="utf-8"))
-            if old.get("source_database",{}).get("database_file_name")!=identity["database_file_name"] or old.get("source_database",{}).get("schema_sha256")!=identity["schema_sha256"]:
-                raise ExportError("incremental source identity/schema changed; perform a full refresh")
+
         target.parent.mkdir(parents=True,exist_ok=True)
         stage=Path(tempfile.mkdtemp(prefix=f".{target.name}.staging-",dir=target.parent))
         try:
