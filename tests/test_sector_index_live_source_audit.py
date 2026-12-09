@@ -144,13 +144,9 @@ def test_cli_writes_json_and_markdown_without_overwriting(tmp_path):
     assert payload["read_only"] is True
     assert "# Read-only Sector Index Source Audit" in md_path.read_text(encoding="utf-8")
 
-    try:
-        main([
-            "--database", str(database),
-            "--output", str(json_path),
-            "--output-md", str(tmp_path / "second.md"),
-        ])
-    except SystemExit as exc:
-        assert exc.code == 2
-    else:
-        raise AssertionError("existing JSON output must not be overwritten")
+    result = main([
+        "--database", str(database),
+        "--output", str(json_path),
+        "--output-md", str(tmp_path / "second.md"),
+    ])
+    assert result == 2  # existing report is rejected without an exception
