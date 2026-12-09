@@ -32,6 +32,20 @@ def _source(path: Path) -> None:
         c_so_sec_val TEXT, l_so_sec_val TEXT, source_endpoint TEXT,
         source_url TEXT, retrieved_at TEXT
     );
+    CREATE TABLE corporate_actions (
+        ins_code TEXT NOT NULL, date TEXT NOT NULL, event_date TEXT,
+        effective_date TEXT, action_type TEXT NOT NULL, source_endpoint TEXT NOT NULL,
+        old_total_shares INTEGER, new_total_shares INTEGER, ratio NUMERIC,
+        source_url TEXT, verification_status TEXT,
+        PRIMARY KEY(ins_code,date,action_type,source_endpoint)
+    );
+    CREATE TABLE source_observations (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, ins_code TEXT NOT NULL,
+        endpoint TEXT NOT NULL, source_url TEXT NOT NULL, row_date TEXT,
+        id_scheme TEXT NOT NULL, source_id INTEGER NOT NULL, shares INTEGER,
+        percent NUMERIC, change_amount NUMERIC, raw_json TEXT,
+        UNIQUE(ins_code,endpoint,id_scheme,source_id,row_date)
+    );
     """)
     con.execute("INSERT INTO companies VALUES (?,?,?,?,?)",
                 ("1234567890123456","نماد","شرکت آزمون","IR123",1000))
@@ -45,6 +59,11 @@ def _source(path: Path) -> None:
     con.execute("INSERT INTO instrument_classifications VALUES (?,?,?,?,?,?,?,?)",
                 ("1234567890123456","10","گروه آزمون","101","زیرگروه آزمون",
                  "Instrument/GetInstrumentIdentity","https://source/identity","2026-12-01T00:00:00Z"))
+    con.execute("INSERT INTO corporate_actions VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                ("1234567890123456","2026-12-01","2026-12-02",None,"capital_increase",
+                 "Instrument/GetInstrumentShareChange",1000,1100,1.1,"https://source/action","source_feed"))
+    con.execute("INSERT INTO source_observations (ins_code,endpoint,source_url,row_date,id_scheme,source_id,shares,percent) VALUES (?,?,?,?,?,?,?,?)",
+                ("1234567890123456","holders","https://source/holders","2026-12-01","holder_id",1,100,1.0))
     con.commit()
     con.close()
 
@@ -74,6 +93,9 @@ def test_readonly_audit_reports_schema_coverage_and_reference_reconciliation(tmp
     assert report["tables"]["trading_days"]["first_date"]=="2026-12-01"
     assert report["tables"]["trading_days"]["last_date"]=="2026-12-01"
     assert report["tables"]["company_share_counts"]["logical_key_index_covered"] is True
+    assert report["tables"]["corporate_actions"]["first_date"]=="2026-12-02"
+    assert report["tables"]["corporate_actions"]["logical_key_index_covered"] is True
+    assert report["tables"]["source_observations"]["logical_key_index_covered"] is True
     assert report["integrity_checks"]["integrity_check"] is None
     assert before==after
 
