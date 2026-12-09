@@ -331,9 +331,15 @@ def create_scoped_snapshot(
         wal_growth = max(0, final_wal_size - initial_wal_size)
         if elapsed > max_read_seconds or wal_growth > max_wal_growth_bytes:
             raise SnapshotError("read/WAL guard was exceeded before publishing the scoped snapshot")
-        if target.exists():
+        # Publish with an atomic no-replace operation. The temporary file is
+        # created in target.parent, so a hard link is on the same filesystem.
+        # Unlike os.replace(), os.link() cannot overwrite a path that appeared
+        # after the earlier existence check.
+        try:
+            os.link(temp_path, target)
+        except FileExistsError:
             raise FileExistsError(f"snapshot target appeared during export: {target}")
-        os.replace(temp_path, target)
+        temp_path.unlink()
         temp_path = None
         return {
             "created": True,
