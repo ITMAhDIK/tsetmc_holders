@@ -17,6 +17,7 @@ INS = "1234567890123456"
 
 def make_snapshot(path: Path) -> None:
     con = sqlite3.connect(path)
+    con.execute("PRAGMA user_version=3")
     con.executescript("""
     CREATE TABLE companies (
         ins_code TEXT PRIMARY KEY, symbol TEXT NOT NULL, symbol_normalized TEXT,
