@@ -176,20 +176,10 @@ def create_scoped_snapshot(
     if max_read_seconds <= 0 or max_wal_growth_bytes <= 0:
         raise ValueError("read-time and WAL-growth limits must be positive")
 
-    # Probe the persistent journal mode without allowing SQLite to create
-    # WAL/SHM sidecars in the source directory. For a live WAL database the
-    # sidecars must already exist and be readable before the real read-only
-    # connection is opened.
-    probe = sqlite3.connect(source.as_uri() + "?mode=ro&immutable=1", uri=True, timeout=5)
-    try:
-        probe_journal_mode = str(probe.execute("PRAGMA journal_mode").fetchone()[0]).lower()
-    finally:
-        probe.close()
-    if probe_journal_mode != "wal":
-        raise SnapshotError(
-            f"expected source journal_mode=wal, found {probe_journal_mode!r}; "
-            "inspect the actual deployment before using this helper"
-        )
+    # Require both sidecars before opening SQLite. A read-only WAL connection
+    # can otherwise cause SQLite to create a shared-memory file in the source
+    # directory on some builds. Refuse rather than risking any source-side file
+    # creation or repair.
     wal_file = source.with_name(source.name + "-wal")
     shm_file = source.with_name(source.name + "-shm")
     for sidecar in (wal_file, shm_file):
