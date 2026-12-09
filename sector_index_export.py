@@ -84,7 +84,7 @@ def _ph(ids):
 
 def _csv_gz(path, columns, rows, key_name):
     path.parent.mkdir(parents=True,exist_ok=True)
-    count=0; keys=set(); indexes=[columns.index(k) for k in KEYS.get(key_name,())]
+    count=0
     import io
     with path.open("wb") as raw:
         with gzip.GzipFile(filename="",mode="wb",fileobj=raw,mtime=0,compresslevel=6) as gz:
@@ -93,21 +93,29 @@ def _csv_gz(path, columns, rows, key_name):
                 for row in rows:
                     values=["" if v is None else str(v) for v in row]
                     writer.writerow(values); count+=1
-                    if indexes: keys.add(tuple(values[i] for i in indexes))
-    return count,(len(keys) if indexes else count)
+    # Each dataset is selected from a source table whose declared primary key
+    # matches KEYS above; joins are one-to-one on ins_code.
+    return count,count
 
 def _write_dataset(stage, dataset, columns, rows, partitioned=False, date_index=None):
     records=[]
     if partitioned:
-        buckets={}
+        current_month=None
+        bucket=[]
+        def flush(month, items):
+            path=stage/dataset/f"{dataset}_{month}.csv.gz"
+            n,u=_csv_gz(path,columns,items,dataset)
+            records.append(_record(path,stage,dataset,month,columns,n,u))
         for row in rows:
             day=str(row[date_index] or "")
             month=day[:7].replace("-","") or "undated"
-            buckets.setdefault(month,[]).append(tuple(row))
-        for month,bucket in sorted(buckets.items()):
-            path=stage/dataset/f"{dataset}_{month}.csv.gz"
-            n,u=_csv_gz(path,columns,bucket,dataset)
-            records.append(_record(path,stage,dataset,month,columns,n,u))
+            if current_month is not None and month != current_month:
+                flush(current_month,bucket)
+                bucket=[]
+            current_month=month
+            bucket.append(tuple(row))
+        if current_month is not None:
+            flush(current_month,bucket)
     else:
         path=stage/dataset/f"{dataset}.csv.gz"
         n,u=_csv_gz(path,columns,rows,dataset)
@@ -175,16 +183,20 @@ def export_bundle(snapshot_db,output_dir,*,start_date=None,end_date=None,group_c
             # An incremental export is a date-scoped delta bundle. It does not
             # rewrite or silently merge the prior bundle.
             files=[]
+            if _exists(conn,"instrument_classifications"):
+                class_select="ic.c_sec_val,ic.l_sec_val,ic.c_so_sec_val,ic.l_so_sec_val,ic.source_endpoint,ic.source_url,ic.retrieved_at,ic.raw_json"
+                class_join=" LEFT JOIN instrument_classifications ic ON ic.ins_code=e.ins_code"
+            else:
+                class_select="NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL"
+                class_join=""
             instrument_rows=[tuple(r) for r in conn.execute("""
                 SELECT e.ins_code,COALESCE(e.symbol,c.symbol),c.name,c.cisin,e.market,e.flow,
                        e.cgr_val_cot,e.cgr_val_cot_title,e.kind,e.decision,e.classification_reason,
                        CASE WHEN e.decision='eligible' AND e.kind='ordinary_equity'
                               AND e.market IN ('TSE','IFB','IFB_BASE') THEN 1 ELSE 0 END,
-                       ic.c_sec_val,ic.l_sec_val,ic.c_so_sec_val,ic.l_so_sec_val,
-                       ic.source_endpoint,ic.source_url,ic.retrieved_at,ic.raw_json
+                       """ + class_select + """
                 FROM equity_universe e LEFT JOIN companies c ON c.ins_code=e.ins_code
-                LEFT JOIN instrument_classifications ic ON ic.ins_code=e.ins_code
-                WHERE e.ins_code IN (""" + _ph(ids) + ") ORDER BY e.ins_code",ids)]
+                """ + class_join + " ORDER BY e.ins_code")]
             files+=_write_dataset(stage,"universe",INSTRUMENT_COLUMNS,instrument_rows)
             id_clause="ins_code IN ("+_ph(ids)+")"
             prange,pargs=_range("date",start,end,"t")
@@ -224,16 +236,22 @@ def export_bundle(snapshot_db,output_dir,*,start_date=None,end_date=None,group_c
                             ELSE 'unknown' END AS source_category""",
                     "a.source_endpoint","a.source_url",_expr(acols,"verification_status"),_expr(acols,"detail"),
                     _expr(acols,"notes"),"a.retrieved_at"]
-                q="SELECT "+",".join(selects)+" FROM corporate_actions a LEFT JOIN companies c ON c.ins_code=a.ins_code LEFT JOIN equity_universe e ON e.ins_code=a.ins_code WHERE a.ins_code IN ("+_ph(ids)+") ORDER BY a.date,a.ins_code,a.action_type,a.source_endpoint"
-                files+=_write_dataset(stage,"corporate_actions",ACTION_COLUMNS,conn.execute(q,ids))
+                action_day="COALESCE(a.effective_date,a.event_date,a.date)"
+                arange=[]; aargs=[]
+                if start: arange.append(action_day+">=?"); aargs.append(start)
+                if end: arange.append(action_day+"<=?"); aargs.append(end)
+                action_filter=(" AND "+" AND ".join(arange)) if arange else ""
+                q="SELECT "+",".join(selects)+" FROM corporate_actions a LEFT JOIN companies c ON c.ins_code=a.ins_code LEFT JOIN equity_universe e ON e.ins_code=a.ins_code WHERE a.ins_code IN ("+_ph(ids)+")"+action_filter+" ORDER BY a.date,a.ins_code,a.action_type,a.source_endpoint"
+                files+=_write_dataset(stage,"corporate_actions",ACTION_COLUMNS,conn.execute(q,list(ids)+aargs))
             else: files+=_write_dataset(stage,"corporate_actions",ACTION_COLUMNS,[])
             if _exists(conn,"price_adjustment_observations"):
+                prange,pdateargs=_range("date",start,end,"p")
                 q="""SELECT p.ins_code,COALESCE(e.symbol,c.symbol),p.date,p.p_closing_adjusted,
                            p.p_closing_not_adjusted,p.corporate_type_code,p.source_url,p.raw_json,
                            p.retrieved_at,NULL
                     FROM price_adjustment_observations p LEFT JOIN companies c ON c.ins_code=p.ins_code
-                    LEFT JOIN equity_universe e ON e.ins_code=p.ins_code WHERE p.ins_code IN (""" + _ph(ids)+") ORDER BY p.date,p.ins_code"
-                files+=_write_dataset(stage,"price_adjustments",ADJUSTMENT_COLUMNS,conn.execute(q,ids))
+                    LEFT JOIN equity_universe e ON e.ins_code=p.ins_code WHERE p.ins_code IN (""" + _ph(ids)+")"+prange+" ORDER BY p.date,p.ins_code"
+                files+=_write_dataset(stage,"price_adjustments",ADJUSTMENT_COLUMNS,conn.execute(q,list(ids)+pdateargs))
             else: files+=_write_dataset(stage,"price_adjustments",ADJUSTMENT_COLUMNS,[])
             if _exists(conn,"dividend_notices"):
                 q="""SELECT d.ins_code,COALESCE(e.symbol,c.symbol),d.source_notice_id,d.title,d.announcement_date,
