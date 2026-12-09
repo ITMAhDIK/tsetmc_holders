@@ -62,13 +62,13 @@ def source_db(path: Path):
     )
     conn.execute("INSERT INTO data_gaps VALUES (?,?,?,?)",(1,"1234567890123456",0,"gap"))
     conn.commit()
-    conn.close()
+    return conn
 
 
 def test_scoped_snapshot_copies_only_required_universe_rows_and_keeps_source_readonly(tmp_path):
     source=tmp_path/"source.sqlite"
     destination=tmp_path/"snapshot.sqlite"
-    source_db(source)
+    source_connection=source_db(source)
     before=source.stat().st_size
 
     report=create_scoped_snapshot(
@@ -94,16 +94,18 @@ def test_scoped_snapshot_copies_only_required_universe_rows_and_keeps_source_rea
         assert meta["snapshot_type"]=="scoped_eligible_ordinary_equity"
         assert meta["source_schema_sha256"]
     assert source.stat().st_size==before
+    source_connection.close()
 
 
 def test_scoped_snapshot_refuses_existing_destination(tmp_path):
     source=tmp_path/"source.sqlite"
     destination=tmp_path/"existing.sqlite"
-    source_db(source)
+    source_connection=source_db(source)
     destination.write_text("keep")
     with pytest.raises(FileExistsError):
         create_scoped_snapshot(source,destination,minimum_free_bytes=1)
     assert destination.read_text()=="keep"
+    source_connection.close()
 
 
 def test_scoped_snapshot_refuses_nonwal_source(tmp_path):
