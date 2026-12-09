@@ -276,7 +276,9 @@ def export_bundle(snapshot_db,output_dir,*,start_date=None,end_date=None,group_c
                             ELSE 'unknown' END AS source_category""",
                     "a.source_endpoint","a.source_url",_expr(acols,"verification_status"),_expr(acols,"detail"),
                     _expr(acols,"notes"),"a.retrieved_at"]
-                action_day="COALESCE(a.effective_date,a.event_date,a.date)"
+                action_date_expressions=["a."+field for field in ("effective_date","event_date","date") if field in acols]
+                action_day=(action_date_expressions[0] if len(action_date_expressions)==1
+                            else "COALESCE("+",".join(action_date_expressions)+")")
                 arange=[]; aargs=[]
                 if start: arange.append(action_day+">=?"); aargs.append(start)
                 if end: arange.append(action_day+"<=?"); aargs.append(end)
