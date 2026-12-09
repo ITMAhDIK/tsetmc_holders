@@ -219,6 +219,8 @@ def create_scoped_snapshot(
                 f"expected source journal_mode=wal, found {journal_mode!r}; "
                 "inspect the actual deployment before using this helper"
             )
+        # Pin the source snapshot before reading schema/version/count metadata.
+        read_conn.execute("BEGIN")
         source_page_count = int(read_conn.execute("PRAGMA page_count").fetchone()[0])
         source_page_size = int(read_conn.execute("PRAGMA page_size").fetchone()[0])
         source_user_version = int(read_conn.execute("PRAGMA user_version").fetchone()[0])
@@ -239,8 +241,6 @@ def create_scoped_snapshot(
         if missing:
             raise SnapshotError(f"source is missing required tables: {', '.join(missing)}")
 
-        # Pin one read snapshot across universe selection and every copied table.
-        read_conn.execute("BEGIN")
         eligible_ids = [
             str(row[0]) for row in read_conn.execute("""
                 SELECT ins_code FROM equity_universe
