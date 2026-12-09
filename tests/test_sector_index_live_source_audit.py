@@ -5,7 +5,7 @@ import json
 import sqlite3
 from pathlib import Path
 
-from tools.sector_index_live_source_audit import audit_database
+from tools.sector_index_live_source_audit import audit_database, main
 
 
 def _source(path: Path) -> None:
@@ -96,6 +96,12 @@ def test_readonly_audit_reports_schema_coverage_and_reference_reconciliation(tmp
     assert report["tables"]["corporate_actions"]["first_date"]=="2026-12-02"
     assert report["tables"]["corporate_actions"]["logical_key_index_covered"] is True
     assert report["tables"]["source_observations"]["logical_key_index_covered"] is True
+    assert len(report["universe"]["price_coverage_by_eligible_instrument"]) == 1
+    assert report["universe"]["price_coverage_by_eligible_instrument"][0]["ins_code"] == "1234567890123456"
+    assert report["universe"]["current_group_register"][0]["group_code"] == "10"
+    assert report["universe"]["current_group_register"][0]["eligible_instrument_count"] == 1
+    assert report["universe"]["issued_share_history"]["raw_company_share_counts_by_basis"][0]["basis"] == "dated_instrument_history"
+    assert report["universe"]["corporate_action_evidence"]["corporate_actions_by_source_and_verification"][0]["source"] == "Instrument/GetInstrumentShareChange"
     assert report["integrity_checks"]["integrity_check"] is None
     assert before==after
 
@@ -108,3 +114,43 @@ def test_opt_in_integrity_checks_are_reported(tmp_path):
 
     assert report["integrity_checks"]["quick_check"]==["ok"]
     assert report["integrity_checks"]["integrity_check"]==["ok"]
+
+
+
+def test_cli_writes_json_and_markdown_without_overwriting(tmp_path):
+    database = tmp_path / "source.sqlite"
+    _source(database)
+    json_path = tmp_path / "audit.json"
+    md_path = tmp_path / "audit.md"
+
+    result = main([
+        "--database", str(database),
+        "--reference", f"base={tmp_path / 'absent-reference.json'}",
+        "--output", str(json_path),
+        "--output-md", str(md_path),
+    ])
+    assert result == 1  # missing reference is correctly rejected
+
+    reference = tmp_path / "reference.json"
+    reference.write_text(json.dumps({"instruments": {"1234567890123456": {"symbol": "نماد"}}}), encoding="utf-8")
+    result = main([
+        "--database", str(database),
+        "--reference", f"base={reference}",
+        "--output", str(json_path),
+        "--output-md", str(md_path),
+    ])
+    assert result == 0
+    payload = json.loads(json_path.read_text(encoding="utf-8"))
+    assert payload["read_only"] is True
+    assert "# Read-only Sector Index Source Audit" in md_path.read_text(encoding="utf-8")
+
+    try:
+        main([
+            "--database", str(database),
+            "--output", str(json_path),
+            "--output-md", str(tmp_path / "second.md"),
+        ])
+    except SystemExit as exc:
+        assert exc.code == 2
+    else:
+        raise AssertionError("existing JSON output must not be overwritten")
