@@ -335,14 +335,21 @@ def export_bundle(snapshot_db,output_dir,*,start_date=None,end_date=None,group_c
                     ORDER BY e.ins_code""")
             files+=_write_dataset(stage,"unresolved_classification",UNRESOLVED_COLUMNS,unresolved_q)
 
+            share_basis_range,share_basis_args=_range("date",start,end)
             share_basis_counts=[dict(row) for row in conn.execute(
-                "SELECT basis,COUNT(*) AS rows FROM company_share_counts WHERE ins_code IN ("+_ph(ids)+") GROUP BY basis ORDER BY basis",ids)]
+                "SELECT basis,COUNT(*) AS rows FROM company_share_counts WHERE ins_code IN ("+_ph(ids)+")"+share_basis_range+" GROUP BY basis ORDER BY basis",
+                list(ids)+share_basis_args)]
+            asof_filters=[]; asof_count_args=[]
+            if start: asof_filters.append('t."date">=?'); asof_count_args.append(start)
+            if end: asof_filters.append('t."date"<=?'); asof_count_args.append(end)
+            asof_filter=(" AND "+" AND ".join(asof_filters)) if asof_filters else ""
             missing_asof=int(conn.execute("""SELECT COUNT(*) FROM trading_days t
                 LEFT JOIN company_share_counts s ON s.ins_code=t.ins_code AND s.date=(
                     SELECT MAX(sc.date) FROM company_share_counts sc WHERE sc.ins_code=t.ins_code
                       AND sc.date<=t.date AND sc.basis='dated_instrument_history'
                       AND sc.data_available=1 AND sc.total_shares>0)
-                WHERE t.ins_code IN (""" + _ph(ids) + ") AND s.date IS NULL",ids).fetchone()[0])
+                WHERE t.ins_code IN (""" + _ph(ids) + ")" + asof_filter + " AND s.date IS NULL",
+                list(ids)+asof_count_args).fetchone()[0])
             dividend_total=dividend_verified=0
             if _exists(conn,"dividend_notices"):
                 dividend_total=int(conn.execute("SELECT COUNT(*) FROM dividend_notices WHERE ins_code IN ("+_ph(ids)+")",ids).fetchone()[0])
@@ -382,7 +389,7 @@ def export_bundle(snapshot_db,output_dir,*,start_date=None,end_date=None,group_c
             created=(datetime.fromtimestamp(int(epoch),timezone.utc) if epoch else datetime.now(timezone.utc))
             manifest={"contract_version":CONTRACT_VERSION,"export_created_at":created.isoformat(),
                 "export_mode":"incremental_delta" if incremental else "full","source_repository_commit":os.getenv("GITHUB_SHA") or None,
-                "source_database":identity,"query":{"from_date":start,"to_date":end,"group_codes":list(group_codes),"instrument_ids":list(instrument_ids),
+                "source_database":identity,"schema_version":identity["user_version"],"query":{"from_date":start,"to_date":end,"group_codes":list(group_codes),"instrument_ids":list(instrument_ids),
                 "universe_policy":"stored eligible ordinary_equity in TSE/IFB/IFB_BASE","price_basis":"raw_unadjusted_official_close",
                 "shares_basis":"dated_instrument_history is observed; bracketed samples and unavailable remain distinct",
                 "classification_basis":"current snapshot only; not historical membership","corporate_action_policy":"raw evidence only",
