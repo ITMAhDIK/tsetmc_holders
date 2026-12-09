@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import sqlite3
 from pathlib import Path
@@ -71,6 +72,10 @@ def test_scoped_snapshot_copies_only_required_universe_rows_and_keeps_source_rea
     source_connection=source_db(source)
     sidecars=[Path(str(source)+"-wal"),Path(str(source)+"-shm")]
     before_sizes={str(path):path.stat().st_size for path in [source,*sidecars]}
+    before_durable_hashes={
+        "database":hashlib.sha256(source.read_bytes()).hexdigest(),
+        "wal":hashlib.sha256(sidecars[0].read_bytes()).hexdigest(),
+    }
 
     report=create_scoped_snapshot(
         source,destination,minimum_free_bytes=1,
@@ -96,6 +101,11 @@ def test_scoped_snapshot_copies_only_required_universe_rows_and_keeps_source_rea
         assert meta["source_schema_sha256"]
     after_sizes={str(path):path.stat().st_size for path in [source,*sidecars]}
     assert after_sizes==before_sizes
+    after_durable_hashes={
+        "database":hashlib.sha256(source.read_bytes()).hexdigest(),
+        "wal":hashlib.sha256(sidecars[0].read_bytes()).hexdigest(),
+    }
+    assert after_durable_hashes==before_durable_hashes
     source_connection.close()
 
 
