@@ -13,6 +13,8 @@ INSTRUMENT_COLUMNS = ["ins_code","symbol","company_name","isin","market","flow",
 PRICE_COLUMNS = ["ins_code","symbol","isin","date_gregorian","date_jalali","p_closing","p_last","p_first","p_min","p_max","p_yesterday","trades_count","volume","value","is_trading_day","price_basis","data_status","source_endpoint","source_url","retrieved_at"]
 SHARE_COLUMNS = ["ins_code","symbol","isin","date_gregorian","total_shares","previous_total_shares","total_shares_change","effective_date","availability_status","observation_basis","data_available","source","source_url","retrieved_at","note"]
 SHARES_ASOF_COLUMNS = ["ins_code","price_date","total_shares","observation_date","age_trading_sessions","observation_basis","availability_status","data_available","source_url","retrieved_at"]
+CLASSIFICATION_COLUMNS = ["ins_code","sector_code","sector_name","subsector_code","subsector_name","source_endpoint","source_url","retrieved_at","raw_json"]
+UNRESOLVED_COLUMNS = ["ins_code","symbol","company_name","isin","market","instrument_type","eligibility_reason","classification_status"]
 ACTION_COLUMNS = ["ins_code","symbol","date_gregorian","event_date","effective_date","raw_event_type","old_total_shares","new_total_shares","share_change_amount","reported_ratio","source_category","source_endpoint","source_url","verification_status","detail","notes","retrieved_at"]
 ADJUSTMENT_COLUMNS = ["ins_code","symbol","date_gregorian","p_closing_adjusted","p_closing_not_adjusted","corporate_type_code","source_url","raw_json","retrieved_at","verification_status"]
 DIVIDEND_COLUMNS = ["ins_code","symbol","source_notice_id","title","announcement_date","assembly_date","ex_date","payment_date","dps","source_url","approval_status","verification_status","revision_of","raw_json","retrieved_at"]
@@ -20,7 +22,8 @@ GAP_COLUMNS = ["id","ins_code","id_scheme","shareholder_id","date_from","date_to
 COVERAGE_COLUMNS = ["ins_code","endpoint","request_key","status","rows","detail","updated_at"]
 KEYS = {
  "universe": ("ins_code",), "prices": ("ins_code","date_gregorian"),
- "shares": ("ins_code","date_gregorian"),
+ "shares": ("ins_code","date_gregorian"), "shares_asof": ("ins_code","price_date"),
+ "classifications": ("ins_code",), "unresolved_classification": ("ins_code",),
  "corporate_actions": ("ins_code","date_gregorian","raw_event_type","source_endpoint"),
  "price_adjustments": ("ins_code","date_gregorian"),
  "dividend_notices": ("ins_code","source_notice_id"),
@@ -199,6 +202,16 @@ def export_bundle(snapshot_db,output_dir,*,start_date=None,end_date=None,group_c
                 FROM equity_universe e LEFT JOIN companies c ON c.ins_code=e.ins_code
                 """ + class_join + " ORDER BY e.ins_code")]
             files+=_write_dataset(stage,"universe",INSTRUMENT_COLUMNS,instrument_rows)
+
+            if _exists(conn,"instrument_classifications"):
+                classification_rows=conn.execute("""
+                    SELECT ins_code,c_sec_val,l_sec_val,c_so_sec_val,l_so_sec_val,
+                           source_endpoint,source_url,retrieved_at,raw_json
+                    FROM instrument_classifications ORDER BY ins_code
+                """)
+            else:
+                classification_rows=[]
+            files+=_write_dataset(stage,"classifications",CLASSIFICATION_COLUMNS,classification_rows)
             id_clause="ins_code IN ("+_ph(ids)+")"
             prange,pargs=_range("date",start,end,"t")
             q="""SELECT t.ins_code,COALESCE(e.symbol,c.symbol),c.cisin,t.date,t.jalali_date,
@@ -222,7 +235,7 @@ def export_bundle(snapshot_db,output_dir,*,start_date=None,end_date=None,group_c
                    s.basis,s.data_available,s.source,s.source_url,s.retrieved_at,s.note
                 FROM company_share_counts s LEFT JOIN companies c ON c.ins_code=s.ins_code
                 LEFT JOIN equity_universe e ON e.ins_code=s.ins_code
-                WHERE s.ins_code IN (""" + _ph(ids) + ")" + srange.replace('"date"','s."date"') + " ORDER BY s.date,s.ins_code"
+                WHERE s.ins_code IN (""" + _ph(ids) + ")" + srange + " ORDER BY s.date,s.ins_code"
             files+=_write_dataset(stage,"shares",SHARE_COLUMNS,conn.execute(q,list(ids)+sargs),True,3)
 
             # Build an explicit point-in-time shares input for every price row.
@@ -304,16 +317,70 @@ def export_bundle(snapshot_db,output_dir,*,start_date=None,end_date=None,group_c
             files.append({"dataset":"coverage","partition":None,"path":coverage_path.relative_to(stage).as_posix(),"row_count":len(coverage),"unique_key_count":len(coverage),"duplicate_key_count":0,"columns":COVERAGE_COLUMNS,"sha256":_sha(coverage_path),"size_bytes":coverage_path.stat().st_size,"format":"json"})
             categories=[dict(r) for r in conn.execute("SELECT market,kind,decision,COUNT(*) AS instruments FROM equity_universe GROUP BY market,kind,decision ORDER BY market,kind,decision")]
             eligible=int(conn.execute("SELECT COUNT(*) FROM equity_universe WHERE decision='eligible' AND kind='ordinary_equity' AND market IN ('TSE','IFB','IFB_BASE')").fetchone()[0])
-            class_count=class_covered=0
+            class_count=class_covered=group_count=0
             if _exists(conn,"instrument_classifications"):
                 class_count=int(conn.execute("SELECT COUNT(*) FROM instrument_classifications").fetchone()[0])
                 class_covered=int(conn.execute("""SELECT COUNT(*) FROM instrument_classifications ic JOIN equity_universe e ON e.ins_code=ic.ins_code WHERE e.decision='eligible' AND e.kind='ordinary_equity' AND e.market IN ('TSE','IFB','IFB_BASE') AND ic.c_sec_val IS NOT NULL AND TRIM(ic.c_sec_val)<>''""").fetchone()[0])
-            recon={"scope":"operational source snapshot; not reference-file reconciliation","universe_categories":categories,"eligible_ordinary_equity_count":eligible,"eligible_with_current_sector_code":class_covered,"eligible_missing_current_sector_code":max(0,eligible-class_covered),"all_instrument_classification_rows":class_count,"historical_membership_status":"not_supplied_by_current_classification_snapshot"}
+                group_count=int(conn.execute("""SELECT COUNT(DISTINCT ic.c_sec_val) FROM instrument_classifications ic JOIN equity_universe e ON e.ins_code=ic.ins_code WHERE e.decision='eligible' AND e.kind='ordinary_equity' AND e.market IN ('TSE','IFB','IFB_BASE') AND ic.c_sec_val IS NOT NULL AND TRIM(ic.c_sec_val)<>''""").fetchone()[0])
+                unresolved_q=conn.execute("""SELECT e.ins_code,COALESCE(e.symbol,c.symbol),c.name,c.cisin,e.market,e.kind,e.classification_reason,'missing_current_industry_classification'
+                    FROM equity_universe e LEFT JOIN companies c ON c.ins_code=e.ins_code
+                    LEFT JOIN instrument_classifications ic ON ic.ins_code=e.ins_code
+                    WHERE e.decision='eligible' AND e.kind='ordinary_equity' AND e.market IN ('TSE','IFB','IFB_BASE')
+                      AND (ic.ins_code IS NULL OR ic.c_sec_val IS NULL OR TRIM(ic.c_sec_val)='')
+                    ORDER BY e.ins_code""")
+            else:
+                unresolved_q=conn.execute("""SELECT e.ins_code,COALESCE(e.symbol,c.symbol),c.name,c.cisin,e.market,e.kind,e.classification_reason,'classification_table_missing'
+                    FROM equity_universe e LEFT JOIN companies c ON c.ins_code=e.ins_code
+                    WHERE e.decision='eligible' AND e.kind='ordinary_equity' AND e.market IN ('TSE','IFB','IFB_BASE')
+                    ORDER BY e.ins_code""")
+            files+=_write_dataset(stage,"unresolved_classification",UNRESOLVED_COLUMNS,unresolved_q)
+
+            share_basis_counts=[dict(row) for row in conn.execute(
+                "SELECT basis,COUNT(*) AS rows FROM company_share_counts WHERE ins_code IN ("+_ph(ids)+") GROUP BY basis ORDER BY basis",ids)]
+            missing_asof=int(conn.execute("""SELECT COUNT(*) FROM trading_days t
+                LEFT JOIN company_share_counts s ON s.ins_code=t.ins_code AND s.date=(
+                    SELECT MAX(sc.date) FROM company_share_counts sc WHERE sc.ins_code=t.ins_code
+                      AND sc.date<=t.date AND sc.basis='dated_instrument_history'
+                      AND sc.data_available=1 AND sc.total_shares>0)
+                WHERE t.ins_code IN (""" + _ph(ids) + ") AND s.date IS NULL",ids).fetchone()[0])
+            dividend_total=dividend_verified=0
+            if _exists(conn,"dividend_notices"):
+                dividend_total=int(conn.execute("SELECT COUNT(*) FROM dividend_notices WHERE ins_code IN ("+_ph(ids)+")",ids).fetchone()[0])
+                dividend_verified=int(conn.execute("""SELECT COUNT(*) FROM dividend_notices
+                    WHERE ins_code IN (""" + _ph(ids) + """)
+                    AND ex_date IS NOT NULL AND dps>0
+                    AND LOWER(COALESCE(verification_status,'')) IN ('verified','confirmed','approved')""",ids).fetchone()[0])
+            action_counts=[]
+            if _exists(conn,"corporate_actions"):
+                action_cols=_cols(conn,"corporate_actions")
+                if "verification_status" in action_cols:
+                    action_counts=[dict(row) for row in conn.execute(
+                        "SELECT COALESCE(verification_status,'NULL') AS verification_status,COUNT(*) AS rows FROM corporate_actions WHERE ins_code IN ("+_ph(ids)+") GROUP BY verification_status ORDER BY verification_status",ids)]
+                else:
+                    action_counts=[{"verification_status":"column_absent","rows":int(conn.execute(
+                        "SELECT COUNT(*) FROM corporate_actions WHERE ins_code IN ("+_ph(ids)+")",ids).fetchone()[0])}]
+            gap_count=int(conn.execute("SELECT COUNT(*) FROM data_gaps WHERE ins_code IN ("+_ph(ids)+")",ids).fetchone()[0]) if _exists(conn,"data_gaps") else 0
+            coverage_status_counts=dict(Counter(row["status"] for row in coverage))
+            recon={"scope":"operational source snapshot; not reference-file reconciliation",
+                "universe_categories":categories,"eligible_ordinary_equity_count":eligible,
+                "selected_eligible_ordinary_equity_count":len(ids),
+                "eligible_with_current_sector_code":class_covered,
+                "eligible_missing_current_sector_code":max(0,eligible-class_covered),
+                "unresolved_classification_file":"quality/unresolved_classification.csv.gz",
+                "current_group_count":group_count,"all_instrument_classification_rows":class_count,
+                "historical_membership_status":"not_supplied_by_current_classification_snapshot",
+                "selected_price_rows_missing_observed_shares_asof":missing_asof,
+                "issued_share_rows_by_basis":share_basis_counts,
+                "corporate_action_rows_by_verification_status":action_counts,
+                "dividend_notice_count":dividend_total,"verified_cash_dividend_event_count":dividend_verified,
+                "data_gap_row_count":gap_count,"collection_coverage_status_counts":coverage_status_counts}
             rp=stage/"quality"/"reconciliation.json"; rp.parent.mkdir(parents=True,exist_ok=True); rp.write_text(json.dumps(recon,ensure_ascii=False,indent=2)+"\n",encoding="utf-8")
             files.append({"dataset":"reconciliation","partition":None,"path":rp.relative_to(stage).as_posix(),"row_count":len(categories),"unique_key_count":len(categories),"duplicate_key_count":0,"columns":[],"sha256":_sha(rp),"size_bytes":rp.stat().st_size,"format":"json"})
             totals={}
             for item in files: totals[item["dataset"]]=totals.get(item["dataset"],0)+item["row_count"]
-            manifest={"contract_version":CONTRACT_VERSION,"export_created_at":datetime.now(timezone.utc).isoformat(),
+            epoch=os.getenv("SOURCE_DATE_EPOCH")
+            created=(datetime.fromtimestamp(int(epoch),timezone.utc) if epoch else datetime.now(timezone.utc))
+            manifest={"contract_version":CONTRACT_VERSION,"export_created_at":created.isoformat(),
                 "export_mode":"incremental_delta" if incremental else "full","source_repository_commit":os.getenv("GITHUB_SHA") or None,
                 "source_database":identity,"query":{"from_date":start,"to_date":end,"group_codes":list(group_codes),"instrument_ids":list(instrument_ids),
                 "universe_policy":"stored eligible ordinary_equity in TSE/IFB/IFB_BASE","price_basis":"raw_unadjusted_official_close",
