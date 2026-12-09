@@ -182,10 +182,10 @@ def create_scoped_snapshot(
     # source-side sidecars while checking the mode.
     with source.open("rb") as stream:
         header = stream.read(100)
-    if len(header) < 100 or header[:16] != b"SQLite format 3\\x00":
+    if len(header) < 100 or header[:16] != b"SQLite format 3\x00":
         raise SnapshotError("source is not a valid SQLite 3 database file")
     header_mode = header[18:20]
-    if header_mode != b"\\x02\\x02":
+    if header_mode != b"\x02\x02":
         raise SnapshotError(
             "expected source journal_mode=wal based on SQLite file header; "
             "inspect the actual deployment before using this helper"
