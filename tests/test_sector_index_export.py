@@ -303,3 +303,47 @@ def test_repeated_exports_are_byte_reproducible_with_fixed_source_date_epoch(tmp
     second_files = {p.relative_to(second).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
                     for p in second.rglob("*") if p.is_file()}
     assert first_files == second_files
+
+
+
+def test_export_supports_legacy_corporate_actions_schema_without_extended_columns(tmp_path):
+    source = tmp_path / "legacy-actions.sqlite"
+    make_snapshot(source)
+    with sqlite3.connect(source) as con:
+        con.execute("DROP TABLE corporate_actions")
+        con.executescript("""
+        CREATE TABLE corporate_actions (
+            ins_code TEXT NOT NULL,
+            date TEXT NOT NULL,
+            jalali_date TEXT,
+            action_type TEXT NOT NULL,
+            old_total_shares INTEGER,
+            new_total_shares INTEGER,
+            ratio NUMERIC,
+            detail TEXT,
+            source_endpoint TEXT NOT NULL,
+            source_url TEXT,
+            retrieved_at TEXT,
+            PRIMARY KEY(ins_code,date,action_type,source_endpoint)
+        );
+        """)
+        con.execute(
+            "INSERT INTO corporate_actions VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+            (INS,"2026-12-01",None,"capital_increase",1000,1100,1.1,
+             "legacy schema event","Instrument/GetInstrumentShareChange",
+             "https://cdn.tsetmc.com/actions","2026-12-01T12:00:00Z"),
+        )
+        con.commit()
+
+    output = tmp_path / "legacy-actions-bundle"
+    export_bundle(
+        source, output,
+        start_date="2026-12-01", end_date="2026-12-31",
+    )
+    action_file = output / "corporate_actions" / "corporate_actions.csv.gz"
+    action = read_gzip_csv(action_file)[0]
+    assert action["date_gregorian"] == "2026-12-01"
+    assert action["raw_event_type"] == "capital_increase"
+    assert action["effective_date"] == ""
+    assert action["event_date"] == ""
+    assert action["verification_status"] == ""
