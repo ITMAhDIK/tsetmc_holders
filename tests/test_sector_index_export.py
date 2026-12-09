@@ -197,6 +197,14 @@ def test_export_is_read_only_and_preserves_source_evidence(tmp_path):
     adjustment_file = output / "price_adjustments" / "price_adjustments.csv.gz"
     assert len(read_gzip_csv(adjustment_file)) == 1
 
+    classification_file = output / "classifications" / "classifications.csv.gz"
+    classification = read_gzip_csv(classification_file)
+    assert len(classification) == 1
+    assert classification[0]["sector_code"] == "10"
+
+    unresolved_file = output / "unresolved_classification" / "unresolved_classification.csv.gz"
+    assert read_gzip_csv(unresolved_file) == []
+
     dividend_file = output / "dividend_notices" / "dividend_notices.csv.gz"
     dividend = read_gzip_csv(dividend_file)[0]
     assert dividend["ex_date"] == ""
@@ -205,6 +213,10 @@ def test_export_is_read_only_and_preserves_source_evidence(tmp_path):
     manifest = json.loads((output / "manifest.json").read_text(encoding="utf-8"))
     assert manifest["eligible_ordinary_equity_count"] == 1
     assert manifest["instrument_count"] == 2
+    assert manifest["current_group_count"] == 1
+    assert manifest["schema_version"] == 3
+    assert manifest["unit_verification_status"] == "unverified"
+    assert manifest["currency"] == "not independently verified by the source database; do not infer currency from this export"
     assert manifest["source_database"]["journal_mode"] in {"delete", "wal"}
 
 
@@ -270,3 +282,23 @@ def test_full_refresh_does_not_delete_preexisting_rollback_directory(tmp_path):
         export_bundle(source, output, full_refresh=True)
 
     assert sentinel.read_text() == "preserve"
+
+
+def test_repeated_exports_are_byte_reproducible_with_fixed_source_date_epoch(tmp_path, monkeypatch):
+    source = tmp_path / "snapshot.sqlite"
+    make_snapshot(source)
+    monkeypatch.setenv("SOURCE_DATE_EPOCH", "1796846400")
+
+    first = tmp_path / "bundle-a"
+    second = tmp_path / "bundle-b"
+    export_bundle(source, first)
+    export_bundle(source, second)
+
+    first_manifest = json.loads((first / "manifest.json").read_text(encoding="utf-8"))
+    second_manifest = json.loads((second / "manifest.json").read_text(encoding="utf-8"))
+    assert first_manifest["export_created_at"] == second_manifest["export_created_at"]
+    first_files = {p.relative_to(first).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
+                   for p in first.rglob("*") if p.is_file()}
+    second_files = {p.relative_to(second).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
+                    for p in second.rglob("*") if p.is_file()}
+    assert first_files == second_files
