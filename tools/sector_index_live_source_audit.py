@@ -391,8 +391,9 @@ def _universe_report(
                        {sector_name_expr} AS current_group_name,
                        COUNT(t.date) AS price_row_count,MIN(t.date) AS first_price_date,
                        MAX(t.date) AS last_price_date,
-                       SUM(CASE WHEN {close_expr} IS NULL OR CAST({close_expr} AS REAL)<=0
-                                THEN 1 ELSE 0 END) AS invalid_close_count
+                       SUM(CASE WHEN t.date IS NOT NULL AND (
+                                    {close_expr} IS NULL OR CAST({close_expr} AS REAL)<=0
+                                ) THEN 1 ELSE 0 END) AS invalid_close_count
                 FROM {table_q} e {class_join}
                 LEFT JOIN trading_days t ON t.ins_code=e.ins_code
                 WHERE {ELIGIBLE_WHERE}
