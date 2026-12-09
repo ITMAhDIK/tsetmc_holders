@@ -48,6 +48,8 @@ def build_parser() -> argparse.ArgumentParser:
                    help="same as --download-equities; completed symbols are skipped, missing workbooks re-exported")
     g.add_argument("--export-pending", action="store_true",
                    help="no network: export completed-but-unexported eligible stocks only")
+    g.add_argument("--export-sector-index-data", action="store_true",
+                   help="export persisted market-source data from an explicitly prepared read-only SQLite snapshot")
     p.add_argument("--equity-markets", default=None,
                    help="operator-verified board-label mapping JSON (default: <project>/equity_markets.json). "
                         "REQUIRED for --all/--symbol/--recover-history/--download-equities/--resume-equities: "
@@ -93,6 +95,26 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--no-update", dest="update", action="store_false",
                    help="skip completed symbols entirely (the pre-2026-12-01 behaviour)")
     p.add_argument("--export-only", action="store_true", help="no network: export from the local database")
+    p.add_argument("--sector-index-snapshot-db", default=None,
+                   help="pre-created WAL-consistent SQLite snapshot for sector-index export; never the live DB")
+    p.add_argument("--sector-index-output-dir", default="output/sector_index_export/v1",
+                   help="sector-index export bundle output directory")
+    p.add_argument("--sector-index-from-date", default=None,
+                   help="optional Gregorian YYYY-MM-DD lower bound for dated sector-index datasets")
+    p.add_argument("--sector-index-to-date", default=None,
+                   help="optional Gregorian YYYY-MM-DD upper bound for dated sector-index datasets")
+    p.add_argument("--sector-index-group-code", action="append", default=[],
+                   help="filter prices/shares to an exact current sector code; repeatable")
+    p.add_argument("--sector-index-ins-code", action="append", default=[],
+                   help="filter prices/shares to an exact ins_code; repeatable")
+    p.add_argument("--sector-index-incremental", action="store_true",
+                   help="write an immutable date-scoped delta bundle to a new output directory")
+    p.add_argument("--sector-index-full-refresh", action="store_true",
+                   help="allow an atomic replacement of an existing sector-index output directory")
+    p.add_argument("--sector-index-dry-run", action="store_true",
+                   help="validate the snapshot and report the export plan without writing output files")
+    p.add_argument("--verify-sector-index-export", action="store_true",
+                   help="verify a previously generated sector-index export manifest and all checksums")
     # Stage 47: History-only recovery.  Retries exactly the eligible
     # GetInstrumentHistory dates (see collectors/total_shares.py) for
     # one explicitly selected instrument, without prices, snapshots,
@@ -190,6 +212,45 @@ def export_result(repo, cfg, log, r) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+
+    # Sector-index source export is intentionally isolated from collector modes.
+    # It requires an operator-prepared, WAL-consistent snapshot and never calls
+    # connect(), migrations, TSETMC clients or the shareholder pipeline.
+    if args.verify_sector_index_export:
+        from sector_index_export import verify_bundle
+        import json
+        try:
+            result = verify_bundle(args.sector_index_output_dir)
+        except Exception as exc:
+            print(f"sector-index export verification failed: {exc}", file=sys.stderr)
+            return 1
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return 0
+
+    if args.export_sector_index_data:
+        from sector_index_export import export_bundle
+        import json
+        if not args.sector_index_snapshot_db:
+            print("error: --export-sector-index-data requires --sector-index-snapshot-db; live DB access is not implicit",
+                  file=sys.stderr)
+            return 2
+        try:
+            result = export_bundle(
+                args.sector_index_snapshot_db, args.sector_index_output_dir,
+                start_date=args.sector_index_from_date,
+                end_date=args.sector_index_to_date,
+                group_codes=args.sector_index_group_code,
+                instrument_ids=args.sector_index_ins_code,
+                incremental=args.sector_index_incremental,
+                full_refresh=args.sector_index_full_refresh,
+                dry_run=args.sector_index_dry_run,
+            )
+        except Exception as exc:
+            print(f"sector-index export failed: {exc}", file=sys.stderr)
+            return 1
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return 0
+
     cfg = make_config(args)
     import logging
 
