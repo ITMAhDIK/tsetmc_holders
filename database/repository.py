@@ -390,6 +390,12 @@ class Repository:
 
     def replace_instrument_returns(self, ins_code: str, rows: list[dict]) -> int:
         with self.conn:
+            if rows:
+                versions = {row['methodology_version'] for row in rows}
+                for version in versions:
+                    self.conn.execute(
+                        "DELETE FROM instrument_return_daily WHERE ins_code=? AND methodology_version=?",
+                        (ins_code, version))
             for row in rows:
                 self.conn.execute(
                     """INSERT OR REPLACE INTO instrument_return_daily(

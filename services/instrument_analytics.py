@@ -19,47 +19,34 @@ def _d(value):
 
 
 def build_instrument_returns(price_rows: list[dict], *, methodology_version: str = METHOD_VERSION) -> list[dict]:
-    """Price-only return calculations; total return remains NULL until verified events are normalized."""
+    """Calculate simple price returns and an index; total return awaits verified cash-event inputs."""
     sessions = sorted((r for r in price_rows if r.get("is_trading_day")), key=lambda r: r["date"])
-    out, previous = [], None
+    out, previous_close, index_level = [], None, Decimal("1000")
     for row in sessions:
         close = _d(row.get("p_closing"))
-        prev_close = _d(previous.get("p_closing")) if previous else None
-        ret = None
-        quality, notes = "complete", []
-        if close is None or close <= 0:
-            quality, notes, previous = "unavailable", ["missing_or_nonpositive_close"], None
-        elif prev_close is None or prev_close <= 0:
-            quality = "partial"
-            notes.append("base_or_gap_restart_no_previous_close")
+        valid_close = close is not None and close > 0
+        price_return = (close / previous_close - Decimal(1)
+                        if valid_close and previous_close is not None and previous_close > 0 else None)
+        if not valid_close:
+            quality, notes, index_value = "unavailable", "missing_or_nonpositive_close", None
+            previous_close = None
+        elif previous_close is None or previous_close <= 0:
+            quality, notes, index_value = "partial", "base_or_gap_restart_no_previous_close", index_level
         else:
-            ret = close / prev_close - Decimal(1)
+            quality, notes = "complete", "total_return_pending_verified_ex_date_and_event_normalization"
+            index_level *= Decimal(1) + price_return
+            index_value = index_level
         out.append({
             "ins_code": row["ins_code"], "date": row["date"], "price_close": close,
-            "previous_price_close": prev_close, "price_return": ret,
-            "price_return_index": None, "cash_dividend_per_share": None,
+            "previous_price_close": previous_close, "price_return": price_return,
+            "price_return_index": index_value, "cash_dividend_per_share": None,
             "dividend_event_count": 0, "corporate_action_factor": None,
             "total_return": None, "total_return_index": None,
-            "quality_status": quality,
-            "quality_notes": ";".join(notes) if notes else "total_return_pending_verified_ex_date_and_event_normalization",
+            "quality_status": quality, "quality_notes": notes,
             "methodology_version": methodology_version,
         })
-        previous = row if close is not None and close > 0 else None
-    # Build a continuous price-return index. A gap starts a new base segment rather than being bridged.
-    level, chain_open, previous_valid = Decimal("1000"), True, None
-    for row in out:
-        if row["price_close"] is None or row["price_close"] <= 0:
-            chain_open, previous_valid = False, None
-            continue
-        if previous_valid is None:
-            level, chain_open = Decimal("1000"), True
-            row["price_return_index"] = level
-        else:
-            level *= Decimal(1) + row["price_return"]
-            row["price_return_index"] = level
-        previous_valid = row["price_close"]
+        previous_close = close if valid_close else None
     return out
-
 
 def build_relative_strength(price_returns: list[dict], benchmark_rows: list[dict], *,
                             horizons: Iterable[int] = DEFAULT_HORIZONS,

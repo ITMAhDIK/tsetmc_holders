@@ -222,6 +222,7 @@ def migrate(conn: sqlite3.Connection, path: str | Path, existing_db: bool,
                 if name not in have:
                     conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}")
         conn.executescript(V3_TABLES)
+        conn.executescript(ANALYTICS_TABLES)
         conn.execute(f"PRAGMA user_version={TARGET_VERSION}")
     return report
 
