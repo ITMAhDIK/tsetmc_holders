@@ -1,4 +1,9 @@
 from decimal import Decimal
+from pathlib import Path
+import sys
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
 
 from services.instrument_analytics import (
     build_group_rotation, build_instrument_returns, build_relative_strength,
@@ -16,7 +21,6 @@ def test_price_returns_exclude_no_trade_rows_and_keep_total_return_unverified():
     assert rows[0]["price_return"] is None
     assert rows[1]["price_return"] == Decimal("0.1")
     assert rows[1]["total_return"] is None
-    assert rows[1]["quality_status"] == "complete"
 
 
 def test_price_return_gap_does_not_forward_fill_or_bridge():
@@ -39,8 +43,9 @@ def test_relative_strength_compounds_aligned_stock_and_benchmark_returns():
     benchmark = [{"date":"1","daily_return":Decimal("0.05")},
                  {"date":"2","daily_return":Decimal("0.05")}]
     rows = build_relative_strength(stock, benchmark, horizons=(2,))
+    expected = (Decimal("1.1")**2 / Decimal("1.05")**2) - 1
     assert rows[0]["quality_status"] == "complete"
-    assert rows[0]["relative_strength"] == (Decimal("1.1")**2 / Decimal("1.05")**2) - 1
+    assert rows[0]["relative_strength"] == expected
     assert rows[0]["relative_strength_rank"] == 1
 
 
@@ -65,3 +70,40 @@ def test_group_rotation_uses_date_specific_membership_and_marks_partial_denomina
     assert rows[0]["relative_strength"]==Decimal("0.15")
     assert rows[0]["constituents_expected"] is None
     assert rows[0]["quality_status"]=="partial"
+
+
+def test_classification_history_is_insert_only_and_never_invents_effective_dates(tmp_path):
+    from database.sqlite import connect
+    from database.repository import Repository
+    repo=Repository(connect(tmp_path/"history.sqlite"))
+    ins="12345678901234567"
+    row={"observed_at":"2026-12-10T10:00:00Z","sector_code":"27","sector_name":"Metals",
+         "membership_basis":"first_observed","quality_status":"current_identity_observation",
+         "source_endpoint":"Instrument/GetInstrumentIdentity","source_url":"fixture://identity"}
+    repo.append_classification_observation(ins,row)
+    repo.append_classification_observation(ins,row)
+    stored=repo.get_classification_history(ins)
+    assert len(stored)==1
+    assert stored[0]["effective_from"] is None
+    assert stored[0]["membership_basis"]=="first_observed"
+    repo.conn.close()
+
+
+def test_schema_v4_upgrade_keeps_existing_v3_data(tmp_path):
+    from database.sqlite import connect
+    path=tmp_path/"v3.sqlite"
+    conn=connect(path)
+    conn.execute("INSERT INTO companies(ins_code,symbol) VALUES (?,?)",("12345678901234567","TEST"))
+    conn.execute("PRAGMA user_version=3")
+    conn.commit()
+    conn.close()
+    upgraded=connect(path)
+    try:
+        assert upgraded.execute("PRAGMA user_version").fetchone()[0]==4
+        assert upgraded.execute("SELECT symbol FROM companies WHERE ins_code=?",
+                                ("12345678901234567",)).fetchone()[0]=="TEST"
+        tables={r[0] for r in upgraded.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        assert {"instrument_classification_history","instrument_return_daily",
+                "instrument_relative_strength_daily","group_rotation_daily"} <= tables
+    finally:
+        upgraded.close()

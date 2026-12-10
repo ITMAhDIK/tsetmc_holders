@@ -418,7 +418,12 @@ class Repository:
 
     def replace_instrument_relative_strength(self, ins_code: str, rows: list[dict]) -> int:
         with self.conn:
-            self.conn.execute("DELETE FROM instrument_relative_strength_daily WHERE ins_code=?", (ins_code,))
+            if rows:
+                scopes = {(row["methodology_version"], row["benchmark_id"], row["horizon_sessions"]) for row in rows}
+                for version, benchmark, horizon in scopes:
+                    self.conn.execute(
+                        """DELETE FROM instrument_relative_strength_daily WHERE ins_code=? AND methodology_version=? AND benchmark_id=? AND horizon_sessions=?""",
+                        (ins_code, version, benchmark, horizon))
             for row in rows:
                 self.conn.execute(
                     """INSERT OR REPLACE INTO instrument_relative_strength_daily(
