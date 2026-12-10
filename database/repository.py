@@ -389,25 +389,26 @@ class Repository:
         return dict(row) if row else None
 
     def replace_instrument_returns(self, ins_code: str, rows: list[dict]) -> int:
+        versions = {row["methodology_version"] for row in rows} or {"instrument-analytics-v1"}
         with self.conn:
-            if rows:
-                versions = {row['methodology_version'] for row in rows}
-                for version in versions:
-                    self.conn.execute(
-                        "DELETE FROM instrument_return_daily WHERE ins_code=? AND methodology_version=?",
-                        (ins_code, version))
+            for version in versions:
+                self.conn.execute(
+                    "DELETE FROM instrument_return_daily WHERE ins_code=? AND methodology_version=?",
+                    (ins_code,version))
             for row in rows:
                 self.conn.execute(
                     """INSERT OR REPLACE INTO instrument_return_daily(
                        ins_code,date,methodology_version,price_close,previous_price_close,price_return,
-                       price_return_index,cash_dividend_per_share,dividend_event_count,corporate_action_factor,
-                       total_return,total_return_index,quality_status,quality_notes,calculated_at)
-                       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                       price_return_index,adjusted_close,cash_dividend_per_share,dividend_event_count,
+                       corporate_action_factor,total_return,total_return_index,total_return_source,
+                       quality_status,quality_notes,calculated_at)
+                       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                     (ins_code,row["date"],row["methodology_version"],db_num(row.get("price_close")),
                      db_num(row.get("previous_price_close")),db_num(row.get("price_return")),
-                     db_num(row.get("price_return_index")),db_num(row.get("cash_dividend_per_share")),
-                     row.get("dividend_event_count",0),db_num(row.get("corporate_action_factor")),
-                     db_num(row.get("total_return")),db_num(row.get("total_return_index")),
+                     db_num(row.get("price_return_index")),db_num(row.get("adjusted_close")),
+                     db_num(row.get("cash_dividend_per_share")),row.get("dividend_event_count",0),
+                     db_num(row.get("corporate_action_factor")),db_num(row.get("total_return")),
+                     db_num(row.get("total_return_index")),row.get("total_return_source"),
                      row["quality_status"],row.get("quality_notes"),utcnow()))
         return len(rows)
 
@@ -425,23 +426,24 @@ class Repository:
     def replace_instrument_relative_strength(self, ins_code: str, rows: list[dict]) -> int:
         with self.conn:
             if rows:
-                scopes = {(row["methodology_version"], row["benchmark_id"], row["horizon_sessions"]) for row in rows}
-                for version, benchmark, horizon in scopes:
+                scopes = {(row["methodology_version"],row["benchmark_id"],row["horizon_sessions"]) for row in rows}
+                for version,benchmark,horizon in scopes:
                     self.conn.execute(
-                        """DELETE FROM instrument_relative_strength_daily WHERE ins_code=? AND methodology_version=? AND benchmark_id=? AND horizon_sessions=?""",
-                        (ins_code, version, benchmark, horizon))
+                        """DELETE FROM instrument_relative_strength_daily
+                           WHERE ins_code=? AND methodology_version=? AND benchmark_id=? AND horizon_sessions=?""",
+                        (ins_code,version,benchmark,horizon))
             for row in rows:
                 self.conn.execute(
                     """INSERT OR REPLACE INTO instrument_relative_strength_daily(
                        ins_code,date,benchmark_id,benchmark_type,horizon_sessions,methodology_version,
                        instrument_cumulative_return,benchmark_cumulative_return,relative_strength,
-                       relative_strength_rank,observations_count,quality_status,quality_notes,calculated_at)
-                       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                       relative_strength_rank,observations_count,quality_status,quality_notes,return_basis,calculated_at)
+                       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                     (ins_code,row["date"],row["benchmark_id"],row["benchmark_type"],row["horizon_sessions"],
                      row["methodology_version"],db_num(row.get("instrument_cumulative_return")),
                      db_num(row.get("benchmark_cumulative_return")),db_num(row.get("relative_strength")),
                      row.get("relative_strength_rank"),row.get("observations_count",0),row["quality_status"],
-                     row.get("quality_notes"),utcnow()))
+                     row.get("quality_notes"),row.get("return_basis"),utcnow()))
         return len(rows)
 
     def get_instrument_relative_strength(self, ins_code: str) -> list[dict]:
@@ -450,18 +452,27 @@ class Repository:
             (ins_code,))]
 
     def replace_group_rotation(self, rows: list[dict]) -> int:
+        versions = {row["methodology_version"] for row in rows} or {"instrument-analytics-v1"}
         with self.conn:
+            for version in versions:
+                self.conn.execute("DELETE FROM group_rotation_daily WHERE methodology_version=?", (version,))
             for row in rows:
                 self.conn.execute(
                     """INSERT OR REPLACE INTO group_rotation_daily(
                        group_level,group_code,date,horizon_sessions,benchmark_id,methodology_version,group_name,
                        relative_strength,rank,rank_change,constituents_expected,constituents_with_data,
-                       coverage_ratio,quality_status,quality_notes,calculated_at)
-                       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                       coverage_ratio,group_total_return,cap_weighted_return,net_individual_flow_value,
+                       net_legal_flow_value,flow_coverage_ratio,advance_count,decline_count,flat_count,
+                       rotation_state,quality_status,quality_notes,calculated_at)
+                       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                     (row["group_level"],row["group_code"],row["date"],row["horizon_sessions"],row["benchmark_id"],
                      row["methodology_version"],row.get("group_name"),db_num(row.get("relative_strength")),
                      row.get("rank"),row.get("rank_change"),row.get("constituents_expected"),
-                     row.get("constituents_with_data"),db_num(row.get("coverage_ratio")),row["quality_status"],
+                     row.get("constituents_with_data"),db_num(row.get("coverage_ratio")),
+                     db_num(row.get("group_total_return")),db_num(row.get("cap_weighted_return")),
+                     db_num(row.get("net_individual_flow_value")),db_num(row.get("net_legal_flow_value")),
+                     db_num(row.get("flow_coverage_ratio")),row.get("advance_count"),row.get("decline_count"),
+                     row.get("flat_count"),row.get("rotation_state"),row["quality_status"],
                      row.get("quality_notes"),utcnow()))
         return len(rows)
 

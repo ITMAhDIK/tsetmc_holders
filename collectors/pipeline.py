@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 
 from collectors.companies import list_all_instruments, resolve_symbol
 from collectors.industry import collect_instrument_classification
+from collectors.brsapi import collect_brsapi_instrument
 from collectors.dividends import collect_dividend_notices
 from collectors.corporate_actions import collect_feed, finalize_actions, to_corp_actions
 from collectors.fund import collect_fund
@@ -218,9 +219,10 @@ def Decimal_or_none(v):
 
 
 class Pipeline:
-    def __init__(self, cfg: Config, repo: Repository, client: TsetmcClient, gate=None):
+    def __init__(self, cfg: Config, repo: Repository, client: TsetmcClient, gate=None, brs_client=None):
         self.cfg, self.repo, self.client = cfg, repo, client
         self.gate = gate
+        self.brs_client = brs_client
         self.log = get_logger()
 
     def _gate_skipped_result(self, symbol: str, decision) -> SymbolResult:
@@ -316,8 +318,10 @@ class Pipeline:
             info = collect_instrument_info(self.client, repo, cfg, company, issue)
             company = repo.get_company(ins)
             classification = collect_instrument_classification(self.client, repo, cfg, company, issue)
+            brsapi_result = collect_brsapi_instrument(getattr(self, "brs_client", None), repo, company, issue)
             dividend_result = collect_dividend_notices(self.client, repo, cfg, company, issue)
             stats["industry_classification_status"] = "available" if classification and (classification.get("c_sec_val") or classification.get("c_so_sec_val")) else "unavailable"
+            stats["brsapi_instrument_data"] = brsapi_result
             stats["codal_dividend_notice_search"] = dividend_result
             stats["current_issued_shares"] = info["total"] if info else None
             feed = collect_feed(self.client, repo, cfg, company, issue)
@@ -420,6 +424,8 @@ class Pipeline:
             b = build_from_observations(cfg, repo, company, price_map, calendar, actions, feed.changes, feed.ok, points,
                                         issue, records, feed.structure, fund)
             stats.update(b)
+            analytics = repo.rebuild_instrument_analytics(ins)
+            stats["instrument_analytics"] = analytics
             res.holdings_rows, res.holders = b["holdings_rows"], b["holders_total"]
             rows = repo.get_holdings(ins)
             # Count current holders that actually have holdings rows after xref canonicalization.

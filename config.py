@@ -112,6 +112,8 @@ class Config:
     # BrsApi.ir is optional; the key is read from environment and never logged.
     brsapi_api_key: str | None = None
     brsapi_daily_request_limit: int = 950
+    brsapi_series_refresh_days: int = 10
+    brsapi_symbol_refresh_days: int = 90
 
     # --- validation ----------------------------------------------------------
     anomaly_ratio: float = 10.0      # shares x10 (or /10) in one step => anomaly
@@ -134,8 +136,19 @@ class Config:
                 self.brsapi_daily_request_limit = int(raw_limit)
             except ValueError as exc:
                 raise ValueError("BRSAPI_DAILY_REQUEST_LIMIT must be an integer") from exc
+        raw_series_days = os.environ.get("BRSAPI_SERIES_REFRESH_DAYS")
+        raw_symbol_days = os.environ.get("BRSAPI_SYMBOL_REFRESH_DAYS")
+        try:
+            if raw_series_days:
+                self.brsapi_series_refresh_days = int(raw_series_days)
+            if raw_symbol_days:
+                self.brsapi_symbol_refresh_days = int(raw_symbol_days)
+        except ValueError as exc:
+            raise ValueError("BRSAPI refresh intervals must be integer days") from exc
         if self.brsapi_daily_request_limit < 1:
             raise ValueError("brsapi_daily_request_limit must be >= 1")
+        if self.brsapi_series_refresh_days < 1 or self.brsapi_symbol_refresh_days < 1:
+            raise ValueError("BRSAPI refresh intervals must be >= 1 day")
         if self.price_field not in PRICE_FIELDS:
             raise ValueError(f"price_field must be one of {sorted(PRICE_FIELDS)}")
         if self.snapshot_mode not in SNAPSHOT_MODES:

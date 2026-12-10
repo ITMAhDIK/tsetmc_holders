@@ -25,6 +25,10 @@ class BrsApiError(Exception):
     """Request error that deliberately excludes the API key."""
 
 
+class BrsApiQuotaExceeded(BrsApiError):
+    """The configured daily request budget has been reached."""
+
+
 @dataclass(frozen=True)
 class BrsApiResult:
     data: object | None
@@ -137,6 +141,11 @@ class BrsApiClient:
         actual_url = BASE_URL + path + "?" + urlencode(actual_params, doseq=True)
         last_error, last_status = "unknown error", None
         for attempt in range(self.cfg.max_retries + 1):
+            if not self.repo.reserve_brsapi_request(self.cfg.brsapi_daily_request_limit):
+                raise BrsApiQuotaExceeded(
+                    f"daily request budget exhausted ({self.cfg.brsapi_daily_request_limit}); "
+                    f"endpoint={endpoint}; url={safe_url}"
+                )
             self._throttle()
             self.network_requests += 1
             try:

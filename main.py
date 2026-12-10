@@ -16,6 +16,8 @@ from pathlib import Path
 import sqlite3
 
 from collectors.companies import AmbiguousSymbol, resolve_symbol
+from collectors.brsapi import collect_brsapi_index_snapshots
+from collectors.market_indices import collect_market_index_histories
 from collectors.pipeline import Pipeline
 from collectors.total_shares import recover_instrument_history
 from config import PRICE_FIELDS, PROJECT_ROOT, SNAPSHOT_MODES, Config
@@ -23,6 +25,7 @@ from database.repository import Repository
 from database.sqlite import connect, connect_readonly
 from exporters.excel import export_symbol, safe_filename
 from providers.tsetmc.client import TsetmcClient
+from providers.brsapi.client import BrsApiClient
 from services.eligibility import EligibilityGate, MappingRefusal, require_mapping
 from services.equities import counts_summary, discover_equities, export_pending, run_equities
 from services.universe import load_market_mapping
@@ -189,6 +192,38 @@ def export_result(repo, cfg, log, r) -> None:
         log.info("Excel written: %s", export_symbol(repo, cfg, company))
 
 
+def prepare_analytics_sources(cfg, repo, tsetmc_client, log):
+    """Refresh the official market-index benchmarks and optional BRSAPI index snapshots once per run."""
+    def issue(severity, code, message="", **kwargs):
+        level = logging.WARNING if severity in ("warning", "error") else logging.INFO
+        log.log(level, "%s: %s", code, message)
+
+    index_summary = collect_market_index_histories(tsetmc_client, repo, cfg, issue)
+    for market, result in index_summary.items():
+        log.info("Market benchmark %s: status=%s rows=%s range=%s..%s",
+                 market, result.get("status"), result.get("rows"),
+                 result.get("first_date"), result.get("last_date"))
+    brs_client = None
+    if cfg.brsapi_api_key:
+        brs_client = BrsApiClient(cfg, repo)
+        snapshot_summary = collect_brsapi_index_snapshots(brs_client, repo, issue)
+        log.info("BRSAPI latest index snapshots: status=%s rows=%s daily_requests=%s/%s",
+                 snapshot_summary["status"], snapshot_summary["rows"],
+                 snapshot_summary["daily_requests_used"], cfg.brsapi_daily_request_limit)
+    else:
+        log.info("BRSAPI collection is disabled; set BRSAPI_API_KEY to enable adjusted candles and investor flows")
+    return brs_client
+
+
+def finalize_analytics(repo, log):
+    rank_count = repo.rank_instrument_relative_strength()
+    rotation = repo.rebuild_group_rotation()
+    log.info("Analytics rebuild: cross-sectional RS ranks=%d; group rotation rows=%d; groups=%d; "
+             "membership observations=%d",
+             rank_count, rotation["rotation_rows"], rotation["groups"], rotation["membership_observations"])
+    return rotation
+
+
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     cfg = make_config(args)
@@ -268,8 +303,10 @@ def main(argv: list[str] | None = None) -> int:
                 rows = rows[:args.limit]
             for item in rows:
                 summary = repo.rebuild_instrument_analytics(item["ins_code"])
-                log.info("Analytics %s: price_return_rows=%d; RS/rotation await verified benchmark data",
-                         item["symbol"], summary["price_return_rows"])
+                log.info("Analytics %s: raw_returns=%d adjusted_total_returns=%d RS_rows=%d benchmark=%s",
+                         item["symbol"], summary["price_return_rows"], summary["adjusted_return_rows"],
+                         summary["relative_strength_rows"], summary.get("benchmark_id"))
+            finalize_analytics(repo, log)
             return 0
         finally:
             conn.close()
@@ -486,7 +523,9 @@ def main(argv: list[str] | None = None) -> int:
                 return 1
             log.info("Starting (equities download; limit=%s)", args.limit)
             client = TsetmcClient(cfg, repo)
-            pipeline = Pipeline(cfg, repo, client, gate=EligibilityGate(repo, client, cfg, mapping))
+            brs_client = prepare_analytics_sources(cfg, repo, client, log)
+            pipeline = Pipeline(cfg, repo, client, gate=EligibilityGate(repo, client, cfg, mapping),
+                                brs_client=brs_client)
             try:
                 summary = run_equities(repo, cfg, pipeline.process, log, args.limit)
             except KeyboardInterrupt:
@@ -494,6 +533,9 @@ def main(argv: list[str] | None = None) -> int:
                 return 130
             finally:
                 client.close()
+                if brs_client is not None:
+                    brs_client.close()
+            finalize_analytics(repo, log)
             log.info("Equities: eligible=%d downloaded=%d skipped=%d failed=%d exported=%d export_failed=%d "
                      "remaining_download=%d remaining_export=%d",
                      summary["eligible"], summary["downloaded"], summary["skipped"], len(summary["failed"]),
@@ -523,7 +565,9 @@ def main(argv: list[str] | None = None) -> int:
     repo = Repository(conn)
 
     client = TsetmcClient(cfg, repo)
-    pipeline = Pipeline(cfg, repo, client, gate=EligibilityGate(repo, client, cfg, mapping))
+    brs_client = prepare_analytics_sources(cfg, repo, client, log)
+    pipeline = Pipeline(cfg, repo, client, gate=EligibilityGate(repo, client, cfg, mapping),
+                        brs_client=brs_client)
     failed = 0
     try:
         if args.all:
@@ -558,6 +602,9 @@ def main(argv: list[str] | None = None) -> int:
         return 130
     finally:
         client.close()
+        if brs_client is not None:
+            brs_client.close()
+    finalize_analytics(repo, log)
     done = sum(1 for r in results if r.status == "completed")
     skipped = sum(1 for r in results if r.status == "skipped")
     log.info("Finished: %d completed, %d skipped, %d failed", done, skipped, failed)

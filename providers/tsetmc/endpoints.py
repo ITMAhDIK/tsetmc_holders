@@ -44,6 +44,10 @@ ENDPOINTS: dict[str, EndpointInfo] = {e.name: e for e in [
                  "wrapper 'instrumentHistory'; zTitad = issued shares/units AS OF dEven (1e8 for a fund on 20220222)"),
     EndpointInfo("fund_in_detail", "Fund/GetFundInDetail/{regNo}", "api", "recorded_sample",
                  "wrapper 'fund': units, retInvNo/insInvNo (0 in samples => not provided), initiationDate, stats[recordDate,navSub,netAsset,navStat,navRed]. regNo is NOT linked to insCode by the source"),
+    EndpointInfo("index_history", "Index/GetIndexB2History/{indexCode}", "api", "third_party_documented",
+                 "wrapper key 'indexB2'; daily index values dEven/xNivInuClMresIbs, low and high fields"),
+    EndpointInfo("selected_indices", "Index/GetIndexB1LastAll/SelectedIndexes/{flow}", "api", "third_party_documented",
+                 "latest selected TSE/IFB index list; wrapper key 'indexB1'"),
     EndpointInfo("legacy_trade_history", "InstTradeHistory.aspx?i={insCode}&Top={top}&A={0|1}", "legacy", "recorded_sample",
                  "text rows 'date@pmax@pmin@pc@pl@pf@py@tval@tvol@tno;' (A=1 includes no-trade days); used as an independent price-depth cross-check"),
     EndpointInfo("closing_price_daily_list", "ClosingPrice/GetClosingPriceDailyList/{insCode}/{top}", "api", "recorded_sample",
@@ -126,6 +130,16 @@ def instrument_history(cfg: Config, ins_code: str, deven: int) -> str:
 
 def fund_in_detail(cfg: Config, reg_no: int) -> str:
     return _api(cfg, f"Fund/GetFundInDetail/{reg_no}")
+
+
+def index_history(cfg: Config, index_code: str) -> str:
+    return _api(cfg, f"Index/GetIndexB2History/{index_code}")
+
+
+def selected_indices(cfg: Config, flow: int = 1) -> str:
+    if flow not in (1, 2):
+        raise ValueError("index flow must be 1 (TSE) or 2 (IFB)")
+    return _api(cfg, f"Index/GetIndexB1LastAll/SelectedIndexes/{flow}")
 
 
 def legacy_trade_history(cfg: Config, ins_code: str, top: int = 999999, all_days: bool = True) -> str:
