@@ -182,11 +182,16 @@ def test_v3_migration_is_additive_and_preserves_existing_company_data(tmp_path):
 
     upgraded = connect(path)
     try:
-        assert upgraded.execute("PRAGMA user_version").fetchone()[0] == 3
+        assert upgraded.execute("PRAGMA user_version").fetchone()[0] == 5
         assert upgraded.execute("SELECT symbol FROM companies WHERE ins_code=?",
                                 ("12345678901234567",)).fetchone()[0] == "TEST"
         tables = {r[0] for r in upgraded.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-        assert {"instrument_classifications", "dividend_notices", "price_adjustment_observations"} <= tables
+        assert {"instrument_classifications", "dividend_notices", "price_adjustment_observations",
+                "instrument_classification_history", "instrument_return_daily",
+                "instrument_relative_strength_daily", "group_rotation_daily",
+                "instrument_adjusted_prices", "instrument_investor_flow_daily",
+                "market_indices", "market_index_daily", "brsapi_index_snapshots",
+                "brsapi_request_usage"} <= tables
     finally:
         upgraded.close()
 

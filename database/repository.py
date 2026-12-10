@@ -379,6 +379,8 @@ class Repository:
                  row["source_url"],json.dumps(row.get("raw"),ensure_ascii=False,default=_json_default)))
 
     def get_classification_history(self, ins_code: str) -> list[dict]:
+        if not self.conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='instrument_classification_history'").fetchone():
+            return []
         return [dict(r) for r in self.conn.execute(
             "SELECT * FROM instrument_classification_history WHERE ins_code=? ORDER BY observed_at", (ins_code,))]
 
@@ -413,10 +415,12 @@ class Repository:
         return len(rows)
 
     def get_instrument_returns(self, ins_code: str, methodology_version: str | None = None) -> list[dict]:
+        if not self.conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='instrument_return_daily'").fetchone():
+            return []
         if methodology_version:
             rows = self.conn.execute(
-                """SELECT * FROM instrument_return_daily WHERE ins_code=? AND methodology_version=?
-                   ORDER BY date""",(ins_code,methodology_version)).fetchall()
+                """SELECT * FROM instrument_return_daily WHERE ins_code=? AND methodology_version=? ORDER BY date""",
+                (ins_code,methodology_version)).fetchall()
         else:
             rows = self.conn.execute(
                 """SELECT * FROM instrument_return_daily WHERE ins_code=? ORDER BY date,methodology_version""",
@@ -447,6 +451,8 @@ class Repository:
         return len(rows)
 
     def get_instrument_relative_strength(self, ins_code: str) -> list[dict]:
+        if not self.conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='instrument_relative_strength_daily'").fetchone():
+            return []
         return [dict(r) for r in self.conn.execute(
             """SELECT * FROM instrument_relative_strength_daily WHERE ins_code=? ORDER BY date,benchmark_id,horizon_sessions""",
             (ins_code,))]
@@ -477,6 +483,8 @@ class Repository:
         return len(rows)
 
     def get_group_rotation(self, *, date: str | None = None, horizon_sessions: int | None = None) -> list[dict]:
+        if not self.conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='group_rotation_daily'").fetchone():
+            return []
         sql = "SELECT * FROM group_rotation_daily WHERE 1=1"
         args = []
         if date is not None:
@@ -486,8 +494,6 @@ class Repository:
         sql += " ORDER BY date,benchmark_id,horizon_sessions,rank"
         return [dict(r) for r in self.conn.execute(sql,args)]
 
-
-    # ------------------------------------------------ BrsApi.ir / market benchmark datasets (schema v5)
     def reserve_brsapi_request(self, daily_limit: int) -> bool:
         """Atomically reserve one outbound BrsApi request in today's UTC quota."""
         day = dt.datetime.now(dt.timezone.utc).date().isoformat()
@@ -537,6 +543,8 @@ class Repository:
         return total
 
     def get_adjusted_prices(self, ins_code: str, provider: str = "brsapi_candlestick_type_3") -> list[dict]:
+        if not self.conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='instrument_adjusted_prices'").fetchone():
+            return []
         return [dict(r) for r in self.conn.execute(
             """SELECT * FROM instrument_adjusted_prices WHERE ins_code=? AND provider=? ORDER BY date""",
             (ins_code,provider))]
@@ -579,6 +587,8 @@ class Repository:
         return len(rows)
 
     def get_investor_flows(self, ins_code: str, provider: str = "brsapi_history_type_1") -> list[dict]:
+        if not self.conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='instrument_investor_flow_daily'").fetchone():
+            return []
         return [dict(r) for r in self.conn.execute(
             """SELECT * FROM instrument_investor_flow_daily WHERE ins_code=? AND provider=? ORDER BY date""",
             (ins_code,provider))]
@@ -611,10 +621,16 @@ class Repository:
         return len(rows)
 
     def get_market_index_history(self, index_code: str) -> list[dict]:
+        if not self.conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='market_index_daily'").fetchone():
+            return []
         return [dict(r) for r in self.conn.execute(
             "SELECT * FROM market_index_daily WHERE index_code=? ORDER BY date", (index_code,))]
 
     def get_market_index_history_for_market(self, market: str) -> list[dict]:
+        if not self.conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='market_index_daily'").fetchone():
+            return []
+        if not self.conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='market_indices'").fetchone():
+            return []
         return [dict(r) for r in self.conn.execute(
             """SELECT d.* FROM market_index_daily d JOIN market_indices i ON i.index_code=d.index_code
                WHERE i.market=? AND i.active=1 ORDER BY d.date""", (market,))]

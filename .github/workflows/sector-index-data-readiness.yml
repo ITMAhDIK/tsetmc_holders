@@ -3,9 +3,11 @@ on:
   push:
     branches:
       - feature/sector-index-data-readiness
+      - feat/instrument-total-return-rs-rotation
   pull_request:
     branches:
       - feature/sector-index-data-readiness
+      - feat/instrument-total-return-rs-rotation
   workflow_dispatch:
 permissions:
   contents: read

@@ -18,34 +18,59 @@ def _d(value):
     return value if value.is_finite() else None
 
 
-def build_instrument_returns(price_rows: list[dict], *, methodology_version: str = METHOD_VERSION) -> list[dict]:
-    """Calculate simple price returns and an index; total return awaits verified cash-event inputs."""
+def build_instrument_returns(
+    price_rows: list[dict],
+    adjusted_price_rows: list[dict] | None = None,
+    *,
+    methodology_version: str = METHOD_VERSION,
+) -> list[dict]:
+    """Calculate raw price and adjusted total returns without dividend double counting."""
     sessions = sorted((r for r in price_rows if r.get("is_trading_day")), key=lambda r: r["date"])
-    out, previous_close, index_level = [], None, Decimal("1000")
+    adjusted = {r["date"]: _d(r.get("close")) for r in (adjusted_price_rows or [])}
+    out, previous_close, previous_adjusted = [], None, None
+    price_level = total_level = Decimal("1000")
     for row in sessions:
         close = _d(row.get("p_closing"))
         valid_close = close is not None and close > 0
-        price_return = (close / previous_close - Decimal(1)
-                        if valid_close and previous_close is not None and previous_close > 0 else None)
-        if not valid_close:
-            quality, notes, index_value = "unavailable", "missing_or_nonpositive_close", None
-            previous_close = None
-        elif previous_close is None or previous_close <= 0:
-            quality, notes, index_value = "partial", "base_or_gap_restart_no_previous_close", index_level
+        price_return = close / previous_close - Decimal(1) if valid_close and previous_close else None
+        adjusted_close = adjusted.get(row["date"])
+        valid_adjusted = adjusted_close is not None and adjusted_close > 0
+        total_return = adjusted_close / previous_adjusted - Decimal(1) if valid_adjusted and previous_adjusted else None
+        price_index = total_index = None
+        notes = []
+        if valid_close:
+            if previous_close is None:
+                price_level = Decimal("1000")
+                price_index = price_level
+                notes.append("price_index_base_or_gap_restart")
+            else:
+                price_level *= Decimal(1) + price_return
+                price_index = price_level
         else:
-            quality, notes = "complete", "total_return_pending_verified_ex_date_and_event_normalization"
-            index_level *= Decimal(1) + price_return
-            index_value = index_level
+            notes.append("raw_close_missing")
+        if valid_adjusted:
+            if previous_adjusted is None:
+                total_level = Decimal("1000")
+                total_index = total_level
+                notes.append("adjusted_index_base_or_gap_restart")
+            else:
+                total_level *= Decimal(1) + total_return
+                total_index = total_level
+        else:
+            notes.append("adjusted_close_missing_or_not_collected")
+        quality = "complete" if total_return is not None else ("partial" if valid_adjusted else "unavailable")
         out.append({
             "ins_code": row["ins_code"], "date": row["date"], "price_close": close,
             "previous_price_close": previous_close, "price_return": price_return,
-            "price_return_index": index_value, "cash_dividend_per_share": None,
-            "dividend_event_count": 0, "corporate_action_factor": None,
-            "total_return": None, "total_return_index": None,
-            "quality_status": quality, "quality_notes": notes,
+            "price_return_index": price_index, "adjusted_close": adjusted_close,
+            "cash_dividend_per_share": None, "dividend_event_count": 0,
+            "corporate_action_factor": None, "total_return": total_return,
+            "total_return_index": total_index, "total_return_source": "brsapi_candlestick_type_3_adjusted",
+            "quality_status": quality, "quality_notes": ";".join(notes),
             "methodology_version": methodology_version,
         })
         previous_close = close if valid_close else None
+        previous_adjusted = adjusted_close if valid_adjusted else None
     return out
 
 def build_relative_strength(price_returns: list[dict], benchmark_rows: list[dict], *,

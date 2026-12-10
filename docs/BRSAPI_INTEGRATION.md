@@ -1,0 +1,65 @@
+# BRSAPI and Market Analytics Integration
+
+## Provider endpoints
+
+| Purpose | Endpoint | Stored dataset |
+|---|---|---|
+| Symbol master and current sector snapshot | `/Tsetmc/Symbol.php?l18={symbol}` | `instrument_classification_history` |
+| Adjusted daily candles | `/Tsetmc/Candlestick.php?type=3&l18={symbol}` | `instrument_adjusted_prices` |
+| Individual/legal investor history | `/Tsetmc/History.php?type=1&l18={symbol}` | `instrument_investor_flow_daily` |
+| Latest TSE/IFB/selected index snapshots | `/Tsetmc/Index.php?type=1|2|3` | `brsapi_index_snapshots` |
+| Historical official market benchmark | TSETMC `Index/GetIndexB2History/{indexCode}` | `market_indices`, `market_index_daily` |
+
+BRSAPI credentials are read from `BRSAPI_API_KEY`. The provider uses a SHA-256 cache identity containing only a fingerprint of the secret. The request URL recorded in `fetch_log` redacts the key. A daily quota reservation is made transactionally before each network call; cached reads do not consume quota.
+
+## Refresh and backfill
+
+- `BRSAPI_DAILY_REQUEST_LIMIT`: default 950 requests per UTC day.
+- `BRSAPI_SERIES_REFRESH_DAYS`: default 10 days for adjusted candles and investor flows.
+- `BRSAPI_SYMBOL_REFRESH_DAYS`: default 90 days for symbol metadata.
+- Each endpoint has independent collection coverage. Failed or partial sources are retried on a later run.
+- Fresh successful coverage is skipped even when the quota is exhausted. This lets the initial universe backfill continue across successive days without redownloading symbols already completed.
+
+## Return methodology
+
+### Price return
+
+Raw TSETMC close:
+
+`price_return[t] = close[t] / close[t-1] - 1`
+
+Only executed trading sessions participate. Missing closes break the chain.
+
+### Adjusted total return
+
+BRSAPI Candlestick type 3 supplies adjusted daily close. It is used as the adjusted total-return proxy:
+
+`total_return[t] = adjusted_close[t] / adjusted_close[t-1] - 1`
+
+CODAL DPS is **not** added to this series, because that would double-count dividend adjustments already represented by the adjusted close. Missing adjusted candles break the chain; there is no forward-fill.
+
+### Relative strength
+
+For 21, 63, 126 and 252 observed return sessions:
+
+`RS = (1 + stock_compounded_return) / (1 + benchmark_compounded_return) - 1`
+
+The instrument leg currently uses raw TSETMC close returns; the benchmark is the same-market official TSETMC daily index series. TSE uses index code `32097828799138957`; IFB and IFB Base use `43685683301327984`. Cross-sectional ranks are recalculated across symbols with the same date, benchmark and horizon.
+
+### Rotation
+
+Rotation groups point-in-time membership by sector and subsector. It stores average relative strength, equal-weight adjusted group return, previous-session market-cap-weighted adjusted return (only where required price/share-count inputs are observed), net individual/legal flow values, flow coverage, advance/decline/flat counts, rank movement and a descriptive rotation state.
+
+Expected constituent count remains NULL until a verified date-specific eligible universe is available. Group output is marked partial rather than asserting full coverage. Relative performance and investor-flow observations are separate signals; neither is proof of actual cash entering/leaving a group.
+
+## Membership history
+
+TSETMC InstrumentIdentity and BRSAPI Symbol provide current classification snapshots, not a complete historic membership calendar. The collector records every observation with provider, timestamp and raw response. An observation is valid as-of the observation date; it is never projected into prior dates. Effective intervals are used only when independently verified dates are supplied.
+
+## Compatibility and security
+
+- Existing TSETMC and CODAL source tables are preserved.
+- Schema v5 is additive and retains the repository's backup-before-migration behavior.
+- Provider payloads, source URLs and retrieval timestamps are retained.
+- API keys are never written in clear text to SQLite, logs, exported workbooks or Git.
+- Collection is sequential and uses the existing central SQLite writer.

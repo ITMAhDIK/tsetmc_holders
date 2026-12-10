@@ -225,3 +225,57 @@ python -m pytest tests -q        # ۶۴ تست: ارزش روز، تغییر س�
 * **دیتابیس**: مهاجرت v1→v2 با backup خودکار در `data/backups/` و آرشیو ردیف‌های قبلی.
 * **ابزارها**: `tools/inspect_cache.py` (پاسخ خام ذخیره‌شده)، `tools/import_workbook.py` (بازسازی آفلاین از اکسل قبلی)، `tools/discover.py` (راستی‌آزمایی زنده + probe پارامتر history).
 * تست: `python -m pytest tests -q` → ۹۳ تست.
+
+
+## Market analytics (schema v5)
+
+The optional BRSAPI provider adds adjusted daily candles, point-in-time industry classification snapshots, and daily individual/legal investor flows. These are separate from existing TSETMC/CODAL collectors:
+
+- BRSAPI `Symbol.php?l18=<symbol>`: current industry/sub-industry classification (`cs_id`, `cs`, `cs_sub_id`, `cs_sub`). The observation date is retained; it is **not** treated as a verified membership start date.
+- BRSAPI `Candlestick.php?type=3&l18=<symbol>`: adjusted daily candles; adjusted close powers the adjusted total-return series. CODAL DPS is not added again.
+- BRSAPI `History.php?type=1&l18=<symbol>`: daily individual/legal buy/sell counts, share volumes and Rial values.
+- TSETMC `Index/GetIndexB2History/{indexCode}`: historical daily official benchmark levels. BRSAPI `Index.php?type=1|2|3` is stored as a latest-index snapshot, not used as the historical benchmark.
+
+### BRSAPI configuration
+
+Set the key in the environment. It is never written to the database, cache key, or fetch log.
+
+PowerShell:
+
+```powershell
+$env:BRSAPI_API_KEY = "your-key"
+$env:BRSAPI_DAILY_REQUEST_LIMIT = "950"
+$env:BRSAPI_SERIES_REFRESH_DAYS = "10"
+$env:BRSAPI_SYMBOL_REFRESH_DAYS = "90"
+python main.py --download-equities --update
+```
+
+Linux/macOS:
+
+```bash
+export BRSAPI_API_KEY="your-key"
+export BRSAPI_DAILY_REQUEST_LIMIT=950
+export BRSAPI_SERIES_REFRESH_DAYS=10
+export BRSAPI_SYMBOL_REFRESH_DAYS=90
+python main.py --download-equities --update
+```
+
+The daily budget defaults to 950 requests as a safety margin. First-time history backfill continues across multiple days: successful endpoint coverage is checkpointed per instrument; adjusted candles and flows refresh every 10 days by default, and symbol master every 90 days. Fresh successful coverage is skipped even after today's request allowance is exhausted. TSETMC collection continues if BRSAPI is disabled or unavailable.
+
+### Rebuild derived analytics
+
+```bash
+python main.py --rebuild-analytics
+python main.py --rebuild-analytics --limit 50
+```
+
+This command is local-only. It rebuilds raw-price return, adjusted total return, benchmark-relative strength (21/63/126/252 sessions), cross-sectional RS ranks, and sector/subsector rotation. Group metrics include equal-weight and previous-session market-cap-weighted adjusted returns, investor flows, and advance/decline/flat counts. If the date-specific eligible constituent denominator is not independently verified, group output remains marked partial.
+
+### New schema v5 datasets
+
+- `instrument_classification_history`, `instrument_adjusted_prices`, `instrument_investor_flow_daily`
+- `market_indices`, `market_index_daily`, `brsapi_index_snapshots`
+- `instrument_return_daily`, `instrument_relative_strength_daily`, `group_rotation_daily`
+- `brsapi_request_usage`
+
+The symbol workbook now also includes `adjusted_prices`, `investor_flow_history`, `benchmark_history`, `instrument_returns`, `classification_history`, and `relative_strength`.

@@ -332,32 +332,65 @@ def build_workbook(repo: Repository, cfg: Config, company: dict) -> Workbook:
     # Total return stays NULL until explicit verified ex-date event normalization exists.
     returns = repo.get_instrument_returns(ins)
     RETURN_COLUMNS = ["ins_code","symbol","date","methodology_version","price_close","previous_price_close",
-                      "price_return","price_return_index","cash_dividend_per_share","dividend_event_count",
-                      "corporate_action_factor","total_return","total_return_index","quality_status",
-                      "quality_notes","calculated_at"]
+                      "price_return","price_return_index","adjusted_close","cash_dividend_per_share",
+                      "dividend_event_count","corporate_action_factor","total_return","total_return_index",
+                      "total_return_source","quality_status","quality_notes","calculated_at"]
     _write_table(wb, "instrument_returns", RETURN_COLUMNS, [
         [ins,sym,r["date"],r["methodology_version"],r["price_close"],r["previous_price_close"],
-         r["price_return"],r["price_return_index"],r["cash_dividend_per_share"],r["dividend_event_count"],
-         r["corporate_action_factor"],r["total_return"],r["total_return_index"],r["quality_status"],
-         r["quality_notes"],r["calculated_at"]] for r in returns])
+         r["price_return"],r["price_return_index"],r.get("adjusted_close"),r["cash_dividend_per_share"],
+         r["dividend_event_count"],r["corporate_action_factor"],r["total_return"],r["total_return_index"],
+         r.get("total_return_source"),r["quality_status"],r["quality_notes"],r["calculated_at"]] for r in returns])
     class_history = repo.get_classification_history(ins)
-    CLASS_HISTORY_COLUMNS = ["ins_code","observed_at","effective_from","effective_to","sector_code","sector_name",
-                             "subsector_code","subsector_name","membership_basis","quality_status",
-                             "source_endpoint","source_url","raw_json"]
+    CLASS_HISTORY_COLUMNS = ["ins_code","observed_at","observed_date","effective_from","effective_to",
+                             "sector_code","sector_name","subsector_code","subsector_name",
+                             "membership_basis","quality_status","provider","source_endpoint","source_url","raw_json"]
     _write_table(wb, "classification_history", CLASS_HISTORY_COLUMNS, [
-        [ins,r["observed_at"],r["effective_from"],r["effective_to"],r["sector_code"],r["sector_name"],
-         r["subsector_code"],r["subsector_name"],r["membership_basis"],r["quality_status"],
-         r["source_endpoint"],r["source_url"],r["raw_json"]] for r in class_history])
+        [ins,r["observed_at"],r.get("observed_date"),r["effective_from"],r["effective_to"],
+         r["sector_code"],r["sector_name"],r["subsector_code"],r["subsector_name"],
+         r["membership_basis"],r["quality_status"],r.get("provider"),r["source_endpoint"],
+         r["source_url"],r["raw_json"]] for r in class_history])
     relative = repo.get_instrument_relative_strength(ins)
     RS_COLUMNS = ["ins_code","symbol","date","benchmark_id","benchmark_type","horizon_sessions",
                   "instrument_cumulative_return","benchmark_cumulative_return","relative_strength",
                   "relative_strength_rank","observations_count","quality_status","quality_notes",
-                  "methodology_version","calculated_at"]
+                  "return_basis","methodology_version","calculated_at"]
     _write_table(wb, "relative_strength", RS_COLUMNS, [
         [ins,sym,r["date"],r["benchmark_id"],r["benchmark_type"],r["horizon_sessions"],
          r["instrument_cumulative_return"],r["benchmark_cumulative_return"],r["relative_strength"],
          r["relative_strength_rank"],r["observations_count"],r["quality_status"],r["quality_notes"],
-         r["methodology_version"],r["calculated_at"]] for r in relative])
+         r.get("return_basis"),r["methodology_version"],r["calculated_at"]] for r in relative])
+
+    adjusted_prices = repo.get_adjusted_prices(ins)
+    ADJUSTED_COLUMNS = ["ins_code","symbol","date","open","high","low","close","volume","provider",
+                        "source_endpoint","source_url","retrieved_at","raw_json"]
+    _write_table(wb, "adjusted_prices", ADJUSTED_COLUMNS, [
+        [ins,sym,r["date"],r["open"],r["high"],r["low"],r["close"],r["volume"],r["provider"],
+         r["source_endpoint"],r["source_url"],r["retrieved_at"],r["raw_json"]] for r in adjusted_prices])
+
+    investor_flows = repo.get_investor_flows(ins)
+    FLOW_COLUMNS = ["ins_code","symbol","date","buy_count_individual","buy_count_legal",
+                    "sell_count_individual","sell_count_legal","buy_volume_individual","buy_volume_legal",
+                    "sell_volume_individual","sell_volume_legal","buy_value_individual","buy_value_legal",
+                    "sell_value_individual","sell_value_legal","net_individual_flow_value","net_legal_flow_value",
+                    "net_individual_flow_volume","net_legal_flow_volume","provider","source_endpoint","source_url",
+                    "retrieved_at","raw_json"]
+    _write_table(wb, "investor_flow_history", FLOW_COLUMNS, [
+        [ins,sym,r["date"],r["buy_count_individual"],r["buy_count_legal"],r["sell_count_individual"],
+         r["sell_count_legal"],r["buy_volume_individual"],r["buy_volume_legal"],r["sell_volume_individual"],
+         r["sell_volume_legal"],r["buy_value_individual"],r["buy_value_legal"],r["sell_value_individual"],
+         r["sell_value_legal"],r["net_individual_flow_value"],r["net_legal_flow_value"],
+         r["net_individual_flow_volume"],r["net_legal_flow_volume"],r["provider"],r["source_endpoint"],
+         r["source_url"],r["retrieved_at"],r["raw_json"]] for r in investor_flows])
+
+    universe = repo.get_universe_row(ins) or {}
+    market = universe.get("market")
+    benchmark_history = repo.get_market_index_history_for_market(market) if market else []
+    BENCHMARK_COLUMNS = ["index_code","date","index_close","index_low","index_high","provider",
+                         "source_endpoint","source_url","retrieved_at","quality_status","raw_json"]
+    _write_table(wb, "benchmark_history", BENCHMARK_COLUMNS, [
+        [r["index_code"],r["date"],r["index_close"],r["index_low"],r["index_high"],r["provider"],
+         r["source_endpoint"],r["source_url"],r["retrieved_at"],r["quality_status"],r["raw_json"]]
+        for r in benchmark_history])
 
     prog = repo.get_progress(ins) or {}
     stats = json.loads(prog.get("detail") or "{}") if prog.get("status") == "completed" else {}

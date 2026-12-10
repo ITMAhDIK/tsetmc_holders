@@ -43,7 +43,7 @@ def test_v1_database_is_backed_up_archived_and_migrated_without_losing_rows(tmp_
 
     conn = connect(db)
     rep = conn.last_migration
-    assert rep["from"] == 1 and rep["to"] == 3 and rep["backup"] and Path(rep["backup"]).exists()
+    assert rep["from"] == 1 and rep["to"] == 5 and rep["backup"] and Path(rep["backup"]).exists()
     assert set(rep["archived"]) == {"shareholder_holdings_v1_archive", "corporate_actions_v1_archive"}
     after = {t: conn.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0] for t in tables}
     assert before == after                                       # nothing deleted
@@ -57,7 +57,7 @@ def test_v1_database_is_backed_up_archived_and_migrated_without_losing_rows(tmp_
 
     for _ in range(2):
         reopened = connect(db)
-        assert reopened.last_migration["from"] == 3 and reopened.last_migration["to"] == 3
+        assert reopened.last_migration["from"] == 5 and reopened.last_migration["to"] == 5
         assert reopened.last_migration["backup"] is None
         assert reopened.execute("PRAGMA user_version").fetchone()[0] == 3
         reopened.close()
@@ -65,8 +65,8 @@ def test_v1_database_is_backed_up_archived_and_migrated_without_losing_rows(tmp_
 
 def test_fresh_database_needs_no_backup(tmp_path):
     conn = connect(tmp_path / "new.sqlite")
-    assert conn.last_migration["from"] == 0 and conn.last_migration["to"] == 3
-    assert conn.last_migration["backup"] is None and conn.execute("PRAGMA user_version").fetchone()[0] == 3
+    assert conn.last_migration["from"] == 0 and conn.last_migration["to"] == 5
+    assert conn.last_migration["backup"] is None and conn.execute("PRAGMA user_version").fetchone()[0] == 5
     conn.close()
 
 
@@ -217,7 +217,7 @@ def test_cli_help_and_required_arguments():
     assert out.returncode == 0
     for flag in ("--symbol", "--all", "--from-date", "--to-date", "--force-refresh", "--export-only", "--price-field",
                  "--snapshot-mode", "--snapshot-step", "--history-days", "--sources", "--proxy", "--min-interval",
-                 "--total-shares-mode", "--fund-reg-no", "--probe-record-ids"):
+                 "--total-shares-mode", "--fund-reg-no", "--probe-record-ids", "--rebuild-analytics"):
         assert flag in out.stdout
     assert "{none,sparse,full}" in out.stdout
     bad = subprocess.run([sys.executable, str(ROOT / "main.py")], capture_output=True, text=True,

@@ -51,7 +51,7 @@ def collect_instrument_classification(client: TsetmcClient, repo: Repository, cf
     repo.upsert_instrument_classification(ins, row)
     # Current identity data is an observation, NOT proof of historical effective dates.
     repo.append_classification_observation(ins, {
-        "observed_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "observed_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
         "effective_from": None,
         "effective_to": None,
         "sector_code": row.get("c_sec_val"),

@@ -32,9 +32,6 @@ def collect_brsapi_instrument(client: BrsApiClient | None, repo: Repository, com
         return {"status": "disabled", "symbol": 0, "adjusted_prices": 0, "investor_flows": 0}
 
     summary = {"status": "partial", "symbol": 0, "adjusted_prices": 0, "investor_flows": 0}
-    if repo.get_brsapi_request_usage() >= client.cfg.brsapi_daily_request_limit:
-        return {"status": "quota_exhausted", "symbol": 0, "adjusted_prices": 0,
-                "investor_flows": 0, "daily_requests_used": repo.get_brsapi_request_usage()}
     requests = (
         ("symbol", *ep.symbol(symbol), client.cfg.brsapi_symbol_refresh_days),
         ("adjusted_prices", *ep.candlestick(symbol, 3), client.cfg.brsapi_series_refresh_days),
@@ -50,6 +47,10 @@ def collect_brsapi_instrument(client: BrsApiClient | None, repo: Repository, com
             elif key == "investor_flows":
                 summary["investor_flows"] = len(repo.get_investor_flows(ins))
             continue
+        if repo.get_brsapi_request_usage() >= client.cfg.brsapi_daily_request_limit:
+            summary["status"] = "quota_exhausted"
+            summary["daily_requests_used"] = repo.get_brsapi_request_usage()
+            break
         try:
             response = client.get_json(path, params, endpoint=endpoint, symbol=symbol, ins_code=ins)
             if not response.found:
@@ -64,7 +65,7 @@ def collect_brsapi_instrument(client: BrsApiClient | None, repo: Repository, com
                     raise parser.BrsApiParseError(
                         f"Symbol.php returned {row['symbol']!r} for requested {symbol!r}"
                     )
-                observed_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+                observed_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
                 if row.get("sector_code") or row.get("subsector_code"):
                     repo.append_classification_observation(ins, {
                         "observed_at": observed_at,

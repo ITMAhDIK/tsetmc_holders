@@ -89,7 +89,7 @@ def test_classification_history_is_insert_only_and_never_invents_effective_dates
     repo.conn.close()
 
 
-def test_schema_v4_upgrade_keeps_existing_v3_data(tmp_path):
+def test_schema_v5_upgrade_keeps_existing_v3_data(tmp_path):
     from database.sqlite import connect
     path=tmp_path/"v3.sqlite"
     conn=connect(path)
@@ -99,11 +99,42 @@ def test_schema_v4_upgrade_keeps_existing_v3_data(tmp_path):
     conn.close()
     upgraded=connect(path)
     try:
-        assert upgraded.execute("PRAGMA user_version").fetchone()[0]==4
+        assert upgraded.execute("PRAGMA user_version").fetchone()[0]==5
         assert upgraded.execute("SELECT symbol FROM companies WHERE ins_code=?",
                                 ("12345678901234567",)).fetchone()[0]=="TEST"
         tables={r[0] for r in upgraded.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         assert {"instrument_classification_history","instrument_return_daily",
-                "instrument_relative_strength_daily","group_rotation_daily"} <= tables
+                "instrument_relative_strength_daily","group_rotation_daily",
+                "instrument_adjusted_prices","instrument_investor_flow_daily",
+                "market_indices","market_index_daily","brsapi_index_snapshots",
+                "brsapi_request_usage"} <= tables
     finally:
         upgraded.close()
+
+
+def test_adjusted_candles_produce_total_return_without_adding_codal_dps():
+    prices = [
+        {"ins_code":"A","date":"2024-01-01","is_trading_day":True,"p_closing":"100"},
+        {"ins_code":"A","date":"2024-01-02","is_trading_day":True,"p_closing":"90"},
+        {"ins_code":"A","date":"2024-01-03","is_trading_day":True,"p_closing":"95"},
+    ]
+    adjusted = [{"date":"2024-01-01","close":"100"},
+                {"date":"2024-01-02","close":"100"},
+                {"date":"2024-01-03","close":"105"}]
+    rows = build_instrument_returns(prices, adjusted)
+    assert rows[1]["price_return"] == Decimal("-0.1")
+    assert rows[1]["total_return"] == Decimal("0")
+    assert rows[2]["total_return"] == Decimal("0.05")
+    assert rows[2]["total_return_source"] == "brsapi_candlestick_type_3_adjusted"
+    assert rows[2]["cash_dividend_per_share"] is None
+
+
+def test_adjusted_return_chain_breaks_on_missing_candlestick_date():
+    prices = [
+        {"ins_code":"A","date":"1","is_trading_day":True,"p_closing":"100"},
+        {"ins_code":"A","date":"2","is_trading_day":True,"p_closing":"110"},
+        {"ins_code":"A","date":"3","is_trading_day":True,"p_closing":"120"}]
+    adjusted = [{"date":"1","close":"100"},{"date":"3","close":"120"}]
+    rows = build_instrument_returns(prices, adjusted)
+    assert rows[1]["total_return"] is None
+    assert rows[2]["total_return"] is None
