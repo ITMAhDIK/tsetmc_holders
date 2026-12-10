@@ -12,7 +12,7 @@ import datetime as dt
 import sqlite3
 from pathlib import Path
 
-TARGET_VERSION = 4
+TARGET_VERSION = 5
 
 V2_TABLES = """
 CREATE TABLE IF NOT EXISTS source_observations (
@@ -223,6 +223,12 @@ def migrate(conn: sqlite3.Connection, path: str | Path, existing_db: bool,
                     conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}")
         conn.executescript(V3_TABLES)
         conn.executescript(ANALYTICS_TABLES)
+        for table, cols in V5_COLUMNS.items():
+            have = _columns(conn, table)
+            for name, ddl in cols:
+                if name not in have:
+                    conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}")
+        conn.executescript(V5_TABLES)
         conn.execute(f"PRAGMA user_version={TARGET_VERSION}")
     return report
 
@@ -267,4 +273,71 @@ CREATE TABLE IF NOT EXISTS group_rotation_daily (
  PRIMARY KEY(group_level,group_code,date,horizon_sessions,benchmark_id,methodology_version)
 );
 CREATE INDEX IF NOT EXISTS idx_group_rotation_rank ON group_rotation_daily(date,horizon_sessions,benchmark_id,rank);
+"""
+
+V5_COLUMNS = {
+    "instrument_classification_history": [("observed_date", "TEXT"), ("provider", "TEXT NOT NULL DEFAULT 'tsetmc'")],
+    "instrument_return_daily": [("adjusted_close", "NUMERIC"), ("total_return_source", "TEXT")],
+    "instrument_relative_strength_daily": [("return_basis", "TEXT")],
+    "group_rotation_daily": [
+        ("group_total_return", "NUMERIC"), ("cap_weighted_return", "NUMERIC"),
+        ("net_individual_flow_value", "NUMERIC"), ("net_legal_flow_value", "NUMERIC"),
+        ("flow_coverage_ratio", "NUMERIC"), ("advance_count", "INTEGER"),
+        ("decline_count", "INTEGER"), ("flat_count", "INTEGER"), ("rotation_state", "TEXT"),
+    ],
+}
+
+V5_TABLES = """
+CREATE TABLE IF NOT EXISTS instrument_adjusted_prices (
+ ins_code TEXT NOT NULL, date TEXT NOT NULL, open NUMERIC, high NUMERIC, low NUMERIC,
+ close NUMERIC NOT NULL, volume INTEGER, provider TEXT NOT NULL, source_endpoint TEXT NOT NULL,
+ source_url TEXT NOT NULL, raw_json TEXT, retrieved_at TEXT NOT NULL,
+ PRIMARY KEY(ins_code,date,provider)
+);
+CREATE INDEX IF NOT EXISTS idx_adjusted_prices_date ON instrument_adjusted_prices(date,provider);
+
+CREATE TABLE IF NOT EXISTS instrument_investor_flow_daily (
+ ins_code TEXT NOT NULL, date TEXT NOT NULL,
+ buy_count_individual INTEGER, buy_count_legal INTEGER,
+ sell_count_individual INTEGER, sell_count_legal INTEGER,
+ buy_volume_individual INTEGER, buy_volume_legal INTEGER,
+ sell_volume_individual INTEGER, sell_volume_legal INTEGER,
+ buy_value_individual NUMERIC, buy_value_legal NUMERIC,
+ sell_value_individual NUMERIC, sell_value_legal NUMERIC,
+ net_individual_flow_value NUMERIC, net_legal_flow_value NUMERIC,
+ net_individual_flow_volume INTEGER, net_legal_flow_volume INTEGER,
+ provider TEXT NOT NULL, source_endpoint TEXT NOT NULL, source_url TEXT NOT NULL,
+ raw_json TEXT, retrieved_at TEXT NOT NULL,
+ PRIMARY KEY(ins_code,date,provider)
+);
+CREATE INDEX IF NOT EXISTS idx_investor_flow_date ON instrument_investor_flow_daily(date,provider);
+
+CREATE TABLE IF NOT EXISTS market_indices (
+ index_code TEXT PRIMARY KEY, market TEXT NOT NULL, index_name TEXT NOT NULL,
+ index_kind TEXT NOT NULL, provider TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1,
+ source_url TEXT, retrieved_at TEXT
+);
+CREATE TABLE IF NOT EXISTS market_index_daily (
+ index_code TEXT NOT NULL, date TEXT NOT NULL, index_close NUMERIC NOT NULL,
+ index_low NUMERIC, index_high NUMERIC, provider TEXT NOT NULL,
+ source_endpoint TEXT NOT NULL, source_url TEXT NOT NULL, raw_json TEXT,
+ retrieved_at TEXT NOT NULL, quality_status TEXT NOT NULL DEFAULT 'observed',
+ PRIMARY KEY(index_code,date,provider)
+);
+CREATE INDEX IF NOT EXISTS idx_market_index_daily_date ON market_index_daily(date,index_code);
+
+CREATE TABLE IF NOT EXISTS brsapi_index_snapshots (
+ index_type INTEGER NOT NULL, index_name TEXT NOT NULL, observed_at TEXT NOT NULL,
+ observed_date TEXT, observed_time TEXT, state TEXT, index_value NUMERIC,
+ index_change NUMERIC, index_change_percent NUMERIC, index_equal_weight NUMERIC,
+ index_equal_weight_change NUMERIC, market_value NUMERIC, market_value_main NUMERIC,
+ market_value_base NUMERIC, trades_count INTEGER, volume INTEGER, value NUMERIC,
+ source_url TEXT NOT NULL, raw_json TEXT, retrieved_at TEXT NOT NULL,
+ PRIMARY KEY(index_type,index_name,observed_at)
+);
+
+CREATE TABLE IF NOT EXISTS brsapi_request_usage (
+ request_date TEXT PRIMARY KEY, request_count INTEGER NOT NULL DEFAULT 0,
+ updated_at TEXT NOT NULL
+);
 """

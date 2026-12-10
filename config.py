@@ -17,6 +17,7 @@ from __future__ import annotations
 import datetime as dt
 import hashlib
 import json
+import os
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -108,6 +109,9 @@ class Config:
     with_other_holdings: bool = False
     from_date: dt.date | None = None
     to_date: dt.date | None = None
+    # BrsApi.ir is optional; the key is read from environment and never logged.
+    brsapi_api_key: str | None = None
+    brsapi_daily_request_limit: int = 950
 
     # --- validation ----------------------------------------------------------
     anomaly_ratio: float = 10.0      # shares x10 (or /10) in one step => anomaly
@@ -122,6 +126,16 @@ class Config:
         self.output_dir = Path(self.output_dir)
         self.log_dir = Path(self.log_dir)
         self.raw_dir = Path(self.raw_dir)
+        if self.brsapi_api_key is None:
+            self.brsapi_api_key = os.environ.get("BRSAPI_API_KEY")
+        raw_limit = os.environ.get("BRSAPI_DAILY_REQUEST_LIMIT")
+        if raw_limit:
+            try:
+                self.brsapi_daily_request_limit = int(raw_limit)
+            except ValueError as exc:
+                raise ValueError("BRSAPI_DAILY_REQUEST_LIMIT must be an integer") from exc
+        if self.brsapi_daily_request_limit < 1:
+            raise ValueError("brsapi_daily_request_limit must be >= 1")
         if self.price_field not in PRICE_FIELDS:
             raise ValueError(f"price_field must be one of {sorted(PRICE_FIELDS)}")
         if self.snapshot_mode not in SNAPSHOT_MODES:

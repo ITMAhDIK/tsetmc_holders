@@ -368,15 +368,15 @@ class Repository:
         with self.conn:
             self.conn.execute(
                 """INSERT OR IGNORE INTO instrument_classification_history(
-                   ins_code,observed_at,effective_from,effective_to,sector_code,sector_name,
-                   subsector_code,subsector_name,membership_basis,quality_status,
+                   ins_code,observed_at,observed_date,effective_from,effective_to,sector_code,sector_name,
+                   subsector_code,subsector_name,membership_basis,quality_status,provider,
                    source_endpoint,source_url,raw_json)
-                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-                (ins_code,row.get("observed_at") or utcnow(),row.get("effective_from"),row.get("effective_to"),
-                 row.get("sector_code"),row.get("sector_name"),row.get("subsector_code"),row.get("subsector_name"),
-                 row.get("membership_basis","first_observed"),row.get("quality_status","observed"),
-                 row["source_endpoint"],row["source_url"],
-                 json.dumps(row.get("raw"),ensure_ascii=False,default=_json_default)))
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (ins_code,row.get("observed_at") or utcnow(),row.get("observed_date"),
+                 row.get("effective_from"),row.get("effective_to"),row.get("sector_code"),row.get("sector_name"),
+                 row.get("subsector_code"),row.get("subsector_name"),row.get("membership_basis","first_observed"),
+                 row.get("quality_status","observed"),row.get("provider","tsetmc"),row["source_endpoint"],
+                 row["source_url"],json.dumps(row.get("raw"),ensure_ascii=False,default=_json_default)))
 
     def get_classification_history(self, ins_code: str) -> list[dict]:
         return [dict(r) for r in self.conn.execute(
@@ -474,6 +474,161 @@ class Repository:
             sql += " AND horizon_sessions=?"; args.append(horizon_sessions)
         sql += " ORDER BY date,benchmark_id,horizon_sessions,rank"
         return [dict(r) for r in self.conn.execute(sql,args)]
+
+
+    # ------------------------------------------------ BrsApi.ir / market benchmark datasets (schema v5)
+    def reserve_brsapi_request(self, daily_limit: int) -> bool:
+        """Atomically reserve one outbound BrsApi request in today's UTC quota."""
+        day = dt.datetime.now(dt.timezone.utc).date().isoformat()
+        with self.conn:
+            self.conn.execute(
+                "INSERT OR IGNORE INTO brsapi_request_usage(request_date,request_count,updated_at) VALUES (?,0,?)",
+                (day, utcnow()))
+            row = self.conn.execute(
+                "SELECT request_count FROM brsapi_request_usage WHERE request_date=?", (day,)).fetchone()
+            if row["request_count"] >= daily_limit:
+                return False
+            self.conn.execute(
+                "UPDATE brsapi_request_usage SET request_count=request_count+1,updated_at=? WHERE request_date=?",
+                (utcnow(), day))
+        return True
+
+    def get_brsapi_request_usage(self, day: str | None = None) -> int:
+        day = day or dt.datetime.now(dt.timezone.utc).date().isoformat()
+        row = self.conn.execute(
+            "SELECT request_count FROM brsapi_request_usage WHERE request_date=?", (day,)).fetchone()
+        return int(row["request_count"]) if row else 0
+
+    def upsert_adjusted_prices(self, ins_code: str, rows: list[dict], source_url: str,
+                               provider: str = "brsapi_candlestick_type_3") -> int:
+        from itertools import islice
+        total = 0
+        iterator = iter(rows)
+        while True:
+            chunk = list(islice(iterator, 500))
+            if not chunk:
+                break
+            with self.conn:
+                self.conn.executemany(
+                    """INSERT INTO instrument_adjusted_prices(
+                       ins_code,date,open,high,low,close,volume,provider,source_endpoint,
+                       source_url,raw_json,retrieved_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+                       ON CONFLICT(ins_code,date,provider) DO UPDATE SET
+                       open=excluded.open,high=excluded.high,low=excluded.low,close=excluded.close,
+                       volume=excluded.volume,source_url=excluded.source_url,raw_json=excluded.raw_json,
+                       retrieved_at=excluded.retrieved_at""",
+                    [(ins_code,row["date"],db_num(row.get("open")),db_num(row.get("high")),
+                      db_num(row.get("low")),db_num(row["close"]),row.get("volume"),provider,
+                      "Candlestick.php?type=3",source_url,
+                      json.dumps(row.get("raw",{}),ensure_ascii=False,default=_json_default),utcnow())
+                     for row in chunk])
+            total += len(chunk)
+        return total
+
+    def get_adjusted_prices(self, ins_code: str, provider: str = "brsapi_candlestick_type_3") -> list[dict]:
+        return [dict(r) for r in self.conn.execute(
+            """SELECT * FROM instrument_adjusted_prices WHERE ins_code=? AND provider=? ORDER BY date""",
+            (ins_code,provider))]
+
+    def upsert_investor_flows(self, ins_code: str, rows: list[dict], source_url: str,
+                              provider: str = "brsapi_history_type_1") -> int:
+        if not rows:
+            return 0
+        with self.conn:
+            self.conn.executemany(
+                """INSERT INTO instrument_investor_flow_daily(
+                   ins_code,date,buy_count_individual,buy_count_legal,sell_count_individual,sell_count_legal,
+                   buy_volume_individual,buy_volume_legal,sell_volume_individual,sell_volume_legal,
+                   buy_value_individual,buy_value_legal,sell_value_individual,sell_value_legal,
+                   net_individual_flow_value,net_legal_flow_value,net_individual_flow_volume,net_legal_flow_volume,
+                   provider,source_endpoint,source_url,raw_json,retrieved_at)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                   ON CONFLICT(ins_code,date,provider) DO UPDATE SET
+                   buy_count_individual=excluded.buy_count_individual,buy_count_legal=excluded.buy_count_legal,
+                   sell_count_individual=excluded.sell_count_individual,sell_count_legal=excluded.sell_count_legal,
+                   buy_volume_individual=excluded.buy_volume_individual,buy_volume_legal=excluded.buy_volume_legal,
+                   sell_volume_individual=excluded.sell_volume_individual,sell_volume_legal=excluded.sell_volume_legal,
+                   buy_value_individual=excluded.buy_value_individual,buy_value_legal=excluded.buy_value_legal,
+                   sell_value_individual=excluded.sell_value_individual,sell_value_legal=excluded.sell_value_legal,
+                   net_individual_flow_value=excluded.net_individual_flow_value,
+                   net_legal_flow_value=excluded.net_legal_flow_value,
+                   net_individual_flow_volume=excluded.net_individual_flow_volume,
+                   net_legal_flow_volume=excluded.net_legal_flow_volume,
+                   source_url=excluded.source_url,raw_json=excluded.raw_json,retrieved_at=excluded.retrieved_at""",
+                [(ins_code,row["date"],row.get("Buy_CountI"),row.get("Buy_CountN"),
+                  row.get("Sell_CountI"),row.get("Sell_CountN"),row.get("Buy_I_Volume"),
+                  row.get("Buy_N_Volume"),row.get("Sell_I_Volume"),row.get("Sell_N_Volume"),
+                  db_num(row.get("Buy_I_Value")),db_num(row.get("Buy_N_Value")),
+                  db_num(row.get("Sell_I_Value")),db_num(row.get("Sell_N_Value")),
+                  db_num(row.get("net_individual_flow_value")),db_num(row.get("net_legal_flow_value")),
+                  row.get("net_individual_flow_volume"),row.get("net_legal_flow_volume"),provider,
+                  "History.php?type=1",source_url,
+                  json.dumps(row.get("raw",{}),ensure_ascii=False,default=_json_default),utcnow())
+                 for row in rows])
+        return len(rows)
+
+    def get_investor_flows(self, ins_code: str, provider: str = "brsapi_history_type_1") -> list[dict]:
+        return [dict(r) for r in self.conn.execute(
+            """SELECT * FROM instrument_investor_flow_daily WHERE ins_code=? AND provider=? ORDER BY date""",
+            (ins_code,provider))]
+
+    def upsert_market_index(self, index_code: str, market: str, name: str,
+                            index_kind: str = "official_market_index", provider: str = "tsetmc") -> None:
+        with self.conn:
+            self.conn.execute(
+                """INSERT INTO market_indices(index_code,market,index_name,index_kind,provider,active,source_url,retrieved_at)
+                   VALUES (?,?,?,?,?,1,NULL,?) ON CONFLICT(index_code) DO UPDATE SET
+                   market=excluded.market,index_name=excluded.index_name,index_kind=excluded.index_kind,
+                   provider=excluded.provider,active=1,retrieved_at=excluded.retrieved_at""",
+                (index_code,market,name,index_kind,provider,utcnow()))
+
+    def upsert_market_index_history(self, index_code: str, rows: list[dict], source_url: str,
+                                    provider: str = "tsetmc_index_getindexb2history") -> int:
+        if not rows:
+            return 0
+        with self.conn:
+            self.conn.executemany(
+                """INSERT INTO market_index_daily(index_code,date,index_close,index_low,index_high,provider,
+                   source_endpoint,source_url,raw_json,retrieved_at,quality_status)
+                   VALUES (?,?,?,?,?,?,?,?,?,?, 'observed')
+                   ON CONFLICT(index_code,date,provider) DO UPDATE SET
+                   index_close=excluded.index_close,index_low=excluded.index_low,index_high=excluded.index_high,
+                   source_url=excluded.source_url,raw_json=excluded.raw_json,retrieved_at=excluded.retrieved_at""",
+                [(index_code,row["date"],db_num(row["index_close"]),db_num(row.get("index_low")),
+                  db_num(row.get("index_high")),provider,"Index/GetIndexB2History",source_url,
+                  json.dumps(row.get("raw",{}),ensure_ascii=False,default=_json_default),utcnow()) for row in rows])
+        return len(rows)
+
+    def get_market_index_history(self, index_code: str) -> list[dict]:
+        return [dict(r) for r in self.conn.execute(
+            "SELECT * FROM market_index_daily WHERE index_code=? ORDER BY date", (index_code,))]
+
+    def get_market_index_history_for_market(self, market: str) -> list[dict]:
+        return [dict(r) for r in self.conn.execute(
+            """SELECT d.* FROM market_index_daily d JOIN market_indices i ON i.index_code=d.index_code
+               WHERE i.market=? AND i.active=1 ORDER BY d.date""", (market,))]
+
+    def upsert_brsapi_index_snapshots(self, rows: list[dict], source_url: str) -> int:
+        if not rows:
+            return 0
+        with self.conn:
+            for row in rows:
+                observed_at = utcnow()
+                self.conn.execute(
+                    """INSERT OR REPLACE INTO brsapi_index_snapshots(
+                       index_type,index_name,observed_at,observed_date,observed_time,state,index_value,
+                       index_change,index_change_percent,index_equal_weight,index_equal_weight_change,
+                       market_value,market_value_main,market_value_base,trades_count,volume,value,
+                       source_url,raw_json,retrieved_at)
+                       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    (row["index_type"],row.get("name") or f"type_{row['index_type']}",observed_at,row.get("date"),
+                     row.get("time"),row.get("state"),db_num(row.get("index_value")),db_num(row.get("index_change")),
+                     db_num(row.get("index_change_percent")),db_num(row.get("index_equal_weight")),
+                     db_num(row.get("index_equal_weight_change")),db_num(row.get("market_value")),
+                     db_num(row.get("market_value_main")),db_num(row.get("market_value_base")),
+                     row.get("trades_count"),row.get("volume"),db_num(row.get("value")),source_url,
+                     json.dumps(row.get("raw",{}),ensure_ascii=False,default=_json_default),utcnow()))
+        return len(rows)
 
     # ------------------------------------------------ sector-index source datasets
     def upsert_instrument_classification(self, ins_code: str, row: dict) -> None:
