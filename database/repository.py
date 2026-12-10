@@ -333,7 +333,7 @@ class Repository:
 
     def rebuild_instrument_analytics(self, ins_code: str, *, benchmark_rows: list[dict] | None = None,
                                      horizons=(21,63,126,252)) -> dict:
-        """Rebuild adjusted total returns and relative strength from stored source data."""
+        """Rebuild instrument raw/adjusted returns and benchmark-relative strength from local sources."""
         from services.instrument_analytics import build_instrument_returns, build_relative_strength
 
         prices = self.get_trading_days(ins_code)
@@ -343,8 +343,8 @@ class Repository:
 
         benchmark_id, benchmark_type = None, None
         if benchmark_rows is None:
-            universe = self.get_universe_row(ins_code)
-            market = universe.get("market") if universe else None
+            universe = self.get_universe_row(ins_code) or {}
+            market = universe.get("market")
             benchmark_code = {
                 "TSE": "32097828799138957",
                 "IFB": "43685683301327984",
@@ -367,15 +367,20 @@ class Repository:
             benchmark_id, benchmark_type = "custom_benchmark", "custom"
 
         rs_rows = []
-        if benchmark_rows is not None:
+        if benchmark_rows:
             rs_rows = build_relative_strength(
                 returns, benchmark_rows, horizons=horizons,
                 benchmark_id=benchmark_id or "market",
                 benchmark_type=benchmark_type or "market",
-                return_basis="adjusted_total_return_vs_official_index",
-                return_field="total_return",
+                return_basis="raw_price_vs_official_index",
             )
-        self.replace_instrument_relative_strength(ins_code, rs_rows)
+            self.replace_instrument_relative_strength(ins_code, rs_rows)
+        else:
+            with self.conn:
+                self.conn.execute(
+                    """DELETE FROM instrument_relative_strength_daily
+                       WHERE ins_code=? AND methodology_version=?""",
+                    (ins_code, "instrument-analytics-v1"))
 
         return {
             "price_return_rows": len(returns),
@@ -392,15 +397,16 @@ class Repository:
                FROM instrument_relative_strength_daily
                WHERE methodology_version=? AND relative_strength IS NOT NULL""",
             (methodology_version,))]
-        groups = {}
+        grouped = {}
         for row in rows:
-            groups.setdefault((row["date"],row["benchmark_id"],row["horizon_sessions"]),[]).append(row)
+            key = (row["date"], row["benchmark_id"], row["horizon_sessions"])
+            grouped.setdefault(key, []).append(row)
         updates = []
-        for members in groups.values():
-            ordered = sorted(members,key=lambda item: Decimal(str(item["relative_strength"])),reverse=True)
-            for rank,row in enumerate(ordered,1):
-                updates.append((rank,row["ins_code"],row["date"],row["benchmark_id"],
-                                row["horizon_sessions"],methodology_version))
+        for members in grouped.values():
+            ordered = sorted(members, key=lambda x: Decimal(str(x["relative_strength"])), reverse=True)
+            for rank, row in enumerate(ordered, 1):
+                updates.append((rank, row["ins_code"], row["date"], row["benchmark_id"],
+                                row["horizon_sessions"], methodology_version))
         with self.conn:
             self.conn.executemany(
                 """UPDATE instrument_relative_strength_daily SET relative_strength_rank=?
@@ -409,101 +415,71 @@ class Repository:
         return len(updates)
 
     def rebuild_group_rotation(self, methodology_version: str = "instrument-analytics-v1") -> dict:
-        """Aggregate sector/subsector rotation using last-known, forward-only membership snapshots."""
-        from zoneinfo import ZoneInfo
         from services.instrument_analytics import build_group_rotation
-
-        def observation_day(value: str | None) -> str | None:
-            if not value:
-                return None
-            try:
-                parsed = dt.datetime.fromisoformat(value.replace("Z","+00:00"))
-                if parsed.tzinfo is None:
-                    parsed = parsed.replace(tzinfo=dt.timezone.utc)
-                return parsed.astimezone(ZoneInfo("Asia/Tehran")).date().isoformat()
-            except (TypeError,ValueError):
-                return value[:10] if isinstance(value,str) and len(value)>=10 else None
 
         companies = self.conn.execute("SELECT ins_code FROM companies ORDER BY ins_code").fetchall()
         membership, return_map, flow_map, cap_map, rs_rows = {}, {}, {}, {}, []
         eligible_count = 0
         for company in companies:
             ins = company["ins_code"]
-            universe = self.get_universe_row(ins)
-            # Fail closed: no unclassified or non-equity symbol enters sector aggregates.
-            if not universe or universe.get("decision") != "eligible" or universe.get("kind") != "ordinary_equity":
+            universe = self.get_universe_row(ins) or {}
+            if universe and (universe.get("decision") != "eligible" or universe.get("kind") != "ordinary_equity"):
                 continue
             eligible_count += 1
-
             history = self.get_classification_history(ins)
             prices = self.get_trading_days(ins)
-            returns = self.get_instrument_returns(ins,methodology_version)
+            returns = self.get_instrument_returns(ins, methodology_version)
             flows = self.get_investor_flows(ins)
             rs_rows.extend(
                 row for row in self.get_instrument_relative_strength(ins)
                 if row.get("methodology_version") == methodology_version
             )
             for row in returns:
-                return_map[(ins,row["date"])] = row
+                return_map[(ins, row["date"])] = row
             for row in flows:
-                flow_map[(ins,row["date"])] = row
+                flow_map[(ins, row["date"])] = row
 
-            snapshots, effective = {}, []
             for item in history:
                 member = {
                     "sector_code": item.get("sector_code"), "sector_name": item.get("sector_name"),
                     "subsector_code": item.get("subsector_code"), "subsector_name": item.get("subsector_name"),
                 }
-                if not member["sector_code"] and not member["subsector_code"]:
-                    continue
-                if item.get("membership_basis") in ("source_effective_date","backfilled_verified"):
-                    start = item.get("effective_from")
-                    if start:
-                        effective.append((start,item.get("effective_to"),item.get("observed_at") or "",member))
+                if item.get("membership_basis") in ("source_effective_date", "backfilled_verified"):
+                    first, last = item.get("effective_from"), item.get("effective_to")
+                    membership_days = [
+                        row["date"] for row in prices
+                        if first and row["date"] >= first and (not last or row["date"] <= last)
+                    ]
                 else:
-                    day = observation_day(item.get("observed_at"))
-                    if day:
-                        stamp = item.get("observed_at") or ""
-                        current = snapshots.get(day)
-                        if current is None or stamp > current[0]:
-                            snapshots[day] = (stamp,member)
+                    # A current classification observation applies only on its observed day.
+                    observed_day = (item.get("observed_at") or "")[:10]
+                    membership_days = [observed_day] if observed_day else []
+                for day in membership_days:
+                    membership[(ins, day)] = member
 
             trading = [row for row in prices if row.get("is_trading_day")]
-            trading_days = sorted({row["date"] for row in trading})
-            for day in trading_days:
-                prior_snapshots = [(date,stamp,value) for date,(stamp,value) in snapshots.items() if date <= day]
-                member = max(prior_snapshots,key=lambda item:(item[0],item[1]))[2] if prior_snapshots else None
-                active_effective = [
-                    (start,stamp,value) for start,end,stamp,value in effective
-                    if start <= day and (not end or day <= end)
-                ]
-                if active_effective:
-                    member = max(active_effective,key=lambda item:(item[0],item[1]))[2]
-                if member is not None:
-                    membership[(ins,day)] = member
-
-            # Previous-session market cap requires an explicitly observed
-            # share count; it never forward-fills missing issued-share data.
-            shares_by_date = {row["date"]:row for row in self.get_share_counts(ins)}
-            for index in range(1,len(trading)):
-                current, previous = trading[index], trading[index-1]
-                share_row = shares_by_date.get(previous["date"])
-                close = previous.get("p_closing")
-                if share_row and share_row.get("data_available") and share_row.get("total_shares") and close:
-                    cap_map[(ins,current["date"])] = (
-                        Decimal(str(share_row["total_shares"])) * Decimal(str(close))
+            shares_by_day = {row["date"]: row for row in self.get_share_counts(ins)}
+            for n in range(1, len(trading)):
+                today, previous = trading[n], trading[n - 1]
+                share_row = shares_by_day.get(previous["date"])
+                previous_close = previous.get("p_closing")
+                if (share_row and share_row.get("data_available") and share_row.get("total_shares")
+                        and previous_close):
+                    cap_map[(ins, today["date"])] = (
+                        Decimal(str(share_row["total_shares"])) * Decimal(str(previous_close))
                     )
 
-        rotation = build_group_rotation(
-            rs_rows,membership,return_map,flow_map,cap_map,methodology_version=methodology_version
+        rows = build_group_rotation(
+            rs_rows, membership, return_map, flow_map, cap_map,
+            methodology_version=methodology_version,
         )
-        self.replace_group_rotation(rotation)
+        self.replace_group_rotation(rows)
         return {
             "instruments_considered": eligible_count,
             "membership_observations": len(membership),
             "relative_strength_rows": len(rs_rows),
-            "rotation_rows": len(rotation),
-            "groups": len({(row["group_level"],row["group_code"]) for row in rotation}),
+            "rotation_rows": len(rows),
+            "groups": len({(row["group_level"], row["group_code"]) for row in rows}),
         }
 
     # ------------------------------------------------ instrument analytics datasets (schema v4)
@@ -572,12 +548,14 @@ class Repository:
         return [dict(r) for r in rows]
 
     def replace_instrument_relative_strength(self, ins_code: str, rows: list[dict]) -> int:
-        versions = {row["methodology_version"] for row in rows} or {"instrument-analytics-v1"}
         with self.conn:
-            for version in versions:
-                self.conn.execute(
-                    "DELETE FROM instrument_relative_strength_daily WHERE ins_code=? AND methodology_version=?",
-                    (ins_code,version))
+            if rows:
+                scopes = {(row["methodology_version"],row["benchmark_id"],row["horizon_sessions"]) for row in rows}
+                for version,benchmark,horizon in scopes:
+                    self.conn.execute(
+                        """DELETE FROM instrument_relative_strength_daily
+                           WHERE ins_code=? AND methodology_version=? AND benchmark_id=? AND horizon_sessions=?""",
+                        (ins_code,version,benchmark,horizon))
             for row in rows:
                 self.conn.execute(
                     """INSERT OR REPLACE INTO instrument_relative_strength_daily(

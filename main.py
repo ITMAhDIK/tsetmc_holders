@@ -193,28 +193,11 @@ def export_result(repo, cfg, log, r) -> None:
 
 
 def prepare_analytics_sources(cfg, repo, tsetmc_client, log):
-    """Refresh official index benchmarks and optional BRSAPI index snapshots once per run."""
-    import logging
-    def issue(severity, code, message="", **kwargs):
-        level = logging.WARNING if severity in ("warning", "error") else logging.INFO
-        log.log(level, "%s: %s", code, message)
-
-    index_summary = collect_market_index_histories(tsetmc_client, repo, cfg, issue)
-    for market, result in index_summary.items():
-        log.info("Market benchmark %s: status=%s rows=%s range=%s..%s",
-                 market, result.get("status"), result.get("rows"),
-                 result.get("first_date"), result.get("last_date"))
-    brs_client = None
+    """Create the optional BRSAPI client without making a request before eligibility is checked."""
     if cfg.brsapi_api_key:
-        brs_client = BrsApiClient(cfg, repo)
-        snapshot_summary = collect_brsapi_index_snapshots(brs_client, repo, issue)
-        log.info("BRSAPI latest index snapshots: status=%s rows=%s daily_requests=%s/%s",
-                 snapshot_summary["status"], snapshot_summary["rows"],
-                 snapshot_summary["daily_requests_used"], cfg.brsapi_daily_request_limit)
-    else:
-        log.info("BRSAPI collection is disabled; set BRSAPI_API_KEY to enable adjusted candles and investor flows")
-    return brs_client
-
+        return BrsApiClient(cfg, repo)
+    log.info("BRSAPI collection is disabled; set BRSAPI_API_KEY to enable adjusted candles and investor flows")
+    return None
 
 def finalize_analytics(repo, log):
     rank_count = repo.rank_instrument_relative_strength()

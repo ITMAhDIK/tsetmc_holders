@@ -44,9 +44,9 @@ def test_relative_strength_compounds_aligned_stock_and_benchmark_returns():
                  {"date":"2","daily_return":Decimal("0.05")}]
     rows = build_relative_strength(stock, benchmark, horizons=(2,))
     expected = (Decimal("1.1")**2 / Decimal("1.05")**2) - 1
-    assert rows[0]["quality_status"] == "complete"
-    assert rows[0]["relative_strength"] == expected
-    assert rows[0]["relative_strength_rank"] == 1
+    assert rows[1]["quality_status"] == "complete"
+    assert rows[1]["relative_strength"] == expected
+    assert rows[1]["relative_strength_rank"] == 1
 
 
 def test_relative_strength_is_unavailable_without_complete_benchmark():

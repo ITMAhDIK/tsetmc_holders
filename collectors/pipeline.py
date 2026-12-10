@@ -14,7 +14,8 @@ from dataclasses import dataclass, field
 
 from collectors.companies import list_all_instruments, resolve_symbol
 from collectors.industry import collect_instrument_classification
-from collectors.brsapi import collect_brsapi_instrument
+from collectors.brsapi import collect_brsapi_instrument, collect_brsapi_index_snapshots
+from collectors.market_indices import collect_market_index_histories
 from collectors.dividends import collect_dividend_notices
 from collectors.corporate_actions import collect_feed, finalize_actions, to_corp_actions
 from collectors.fund import collect_fund
@@ -223,6 +224,7 @@ class Pipeline:
         self.cfg, self.repo, self.client = cfg, repo, client
         self.gate = gate
         self.brs_client = brs_client
+        self._market_indices_ready = False
         self.log = get_logger()
 
     def _gate_skipped_result(self, symbol: str, decision) -> SymbolResult:
@@ -306,6 +308,21 @@ class Pipeline:
             stats: dict = {"started_at": utcnow(),
                          "incremental_update": bool(getattr(cfg, "incremental_update", False))}
             requests0 = self.client.network_requests
+
+            # Market benchmark sources are refreshed only after this instrument passes
+            # the mandatory eligibility gate. Refused options/funds therefore trigger
+            # no benchmark requests and cannot bypass the gate's no-network contract.
+            if gate is not None and not getattr(self, "_market_indices_ready", False):
+                index_summary = collect_market_index_histories(self.client, repo, cfg, issue)
+                for market, index_result in index_summary.items():
+                    log.info("Market benchmark %s: status=%s rows=%s",
+                             market, index_result.get("status"), index_result.get("rows"))
+                brs_client = getattr(self, "brs_client", None)
+                if brs_client is not None:
+                    snapshot_summary = collect_brsapi_index_snapshots(brs_client, repo, issue)
+                    log.info("BRSAPI index snapshots: status=%s rows=%s",
+                             snapshot_summary.get("status"), snapshot_summary.get("rows"))
+                self._market_indices_ready = True
 
             repo.set_progress(ins, sym, "prices", "running", params)
             prices = collect_prices(self.client, repo, cfg, company, issue)

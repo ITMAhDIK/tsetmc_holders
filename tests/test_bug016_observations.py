@@ -236,7 +236,7 @@ def test_bug014_readonly_connection_unchanged(tmp_path):
     with pytest.raises(sqlite3.OperationalError):
         ro.execute("INSERT INTO t VALUES (1)")
     ro.close()
-    assert connect(str(db)).execute("PRAGMA user_version").fetchone()[0] == 3
+    assert connect(str(db)).execute("PRAGMA user_version").fetchone()[0] == 5
 
 
 class _RaceConn:
