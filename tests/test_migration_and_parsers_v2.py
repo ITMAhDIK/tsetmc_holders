@@ -59,7 +59,7 @@ def test_v1_database_is_backed_up_archived_and_migrated_without_losing_rows(tmp_
         reopened = connect(db)
         assert reopened.last_migration["from"] == 5 and reopened.last_migration["to"] == 5
         assert reopened.last_migration["backup"] is None
-        assert reopened.execute("PRAGMA user_version").fetchone()[0] == 3
+        assert reopened.execute("PRAGMA user_version").fetchone()[0] == 5
         reopened.close()
 
 
@@ -80,10 +80,10 @@ def test_existing_user_tables_without_companies_are_backed_up_before_schema_chan
 
     conn = connect(db)
     rep = conn.last_migration
-    assert rep["from"] == 1 and rep["to"] == 3
+    assert rep["from"] == 1 and rep["to"] == 5
     assert rep["backup"] and _db_snapshot(rep["backup"]) == before
     assert conn.execute("SELECT value FROM legacy_rows WHERE id=1").fetchone()[0] == "preserve me"
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 3
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 5
     conn.close()
 
 
