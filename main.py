@@ -193,6 +193,7 @@ def export_result(repo, cfg, log, r) -> None:
 
 
 def prepare_analytics_sources(cfg, repo, tsetmc_client, log):
+    import logging
     """Refresh the official market-index benchmarks and optional BRSAPI index snapshots once per run."""
     def issue(severity, code, message="", **kwargs):
         level = logging.WARNING if severity in ("warning", "error") else logging.INFO

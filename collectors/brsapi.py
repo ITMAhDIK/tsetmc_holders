@@ -1,12 +1,23 @@
 """BrsApi.ir instrument datasets: membership snapshots, adjusted candles and daily investor flows."""
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 
 from database.repository import Repository
 from providers.brsapi import endpoints as ep
 from providers.brsapi.client import BrsApiClient, BrsApiError, BrsApiQuotaExceeded
 from providers.brsapi import parser
+
+
+def _coverage_is_fresh(repo: Repository, ins: str, endpoint: str, refresh_days: int) -> bool:
+    coverage = repo.get_coverage(ins, endpoint).get((endpoint, "all"))
+    if not coverage or coverage.get("status") not in ("ok", "empty"):
+        return False
+    try:
+        updated = datetime.strptime(coverage["updated_at"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+    except (KeyError, TypeError, ValueError):
+        return False
+    return datetime.now(timezone.utc) - updated < timedelta(days=refresh_days)
 
 
 def _save_failure(repo: Repository, ins: str, endpoint: str, exc: Exception) -> None:
@@ -21,13 +32,24 @@ def collect_brsapi_instrument(client: BrsApiClient | None, repo: Repository, com
         return {"status": "disabled", "symbol": 0, "adjusted_prices": 0, "investor_flows": 0}
 
     summary = {"status": "partial", "symbol": 0, "adjusted_prices": 0, "investor_flows": 0}
+    if repo.get_brsapi_request_usage() >= client.cfg.brsapi_daily_request_limit:
+        return {"status": "quota_exhausted", "symbol": 0, "adjusted_prices": 0,
+                "investor_flows": 0, "daily_requests_used": repo.get_brsapi_request_usage()}
     requests = (
-        ("symbol", *ep.symbol(symbol)),
-        ("adjusted_prices", *ep.candlestick(symbol, 3)),
-        ("investor_flows", *ep.history(symbol, 1)),
+        ("symbol", *ep.symbol(symbol), client.cfg.brsapi_symbol_refresh_days),
+        ("adjusted_prices", *ep.candlestick(symbol, 3), client.cfg.brsapi_series_refresh_days),
+        ("investor_flows", *ep.history(symbol, 1), client.cfg.brsapi_series_refresh_days),
     )
-    for key, path, params in requests:
+    for key, path, params, refresh_days in requests:
         endpoint = "brsapi_" + key
+        if _coverage_is_fresh(repo, ins, endpoint, refresh_days):
+            if key == "symbol":
+                summary["symbol"] = 1
+            elif key == "adjusted_prices":
+                summary["adjusted_prices"] = len(repo.get_adjusted_prices(ins))
+            elif key == "investor_flows":
+                summary["investor_flows"] = len(repo.get_investor_flows(ins))
+            continue
         try:
             response = client.get_json(path, params, endpoint=endpoint, symbol=symbol, ins_code=ins)
             if not response.found:
@@ -97,6 +119,7 @@ def collect_brsapi_instrument(client: BrsApiClient | None, repo: Repository, com
     ):
         summary["status"] = "complete"
     summary["daily_requests_used"] = client.repo.get_brsapi_request_usage()
+    summary["daily_request_limit"] = client.cfg.brsapi_daily_request_limit
     return summary
 
 
