@@ -148,7 +148,8 @@ def build_group_rotation(
     for row in rs_rows:
         ins, day = row["ins_code"], row["date"]
         member = membership_by_instrument_date.get((ins, day))
-        if not member or row.get("relative_strength") is None:
+        rs_value = _d(row.get("relative_strength"))
+        if not member or rs_value is None:
             continue
         for level, code_field, name_field in (
             ("sector", "sector_code", "sector_name"),
@@ -163,7 +164,7 @@ def build_group_rotation(
                 "members": set(),
             })
             group["members"].add(ins)
-            group["rs"].append(row["relative_strength"])
+            group["rs"].append(rs_value)
             if member.get(name_field):
                 group["names"].append(member[name_field])
             daily = return_by_instrument_date.get((ins, day), {})
