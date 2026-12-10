@@ -269,7 +269,7 @@ python main.py --rebuild-analytics
 python main.py --rebuild-analytics --limit 50
 ```
 
-This command is local-only. It rebuilds raw-price return, adjusted total return, benchmark-relative strength (21/63/126/252 sessions), cross-sectional RS ranks, and sector/subsector rotation. Group metrics include equal-weight and previous-session market-cap-weighted adjusted returns, investor flows, and advance/decline/flat counts. If the date-specific eligible constituent denominator is not independently verified, group output remains marked partial.
+This command is local-only. It rebuilds raw-price return, adjusted total return, benchmark-relative strength based on the adjusted total-return series (21/63/126/252 sessions), cross-sectional RS ranks, and sector/subsector rotation. Group metrics include equal-weight and previous-session market-cap-weighted adjusted returns, investor flows, and advance/decline/flat counts. Latest-known group membership is carried forward only from its observation date until a newer observation; it is never backfilled into earlier sessions. If the date-specific eligible constituent denominator is not independently verified, group output remains marked partial.
 
 ### New schema v5 datasets
 

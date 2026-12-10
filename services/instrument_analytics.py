@@ -77,10 +77,11 @@ def build_relative_strength(price_returns: list[dict], benchmark_rows: list[dict
                             horizons: Iterable[int] = DEFAULT_HORIZONS,
                             benchmark_id: str = "market", benchmark_type: str = "market",
                             methodology_version: str = METHOD_VERSION,
-                            return_basis: str = "raw_price_vs_official_index") -> list[dict]:
-    """Compute relative compounded price performance using aligned official index sessions."""
+                            return_basis: str = "raw_price_vs_official_index",
+                            return_field: str = "price_return") -> list[dict]:
+    """Compute compounded relative performance with no gap-bridging or forward-fill."""
     benchmark = {r["date"]: _d(r.get("daily_return")) for r in benchmark_rows}
-    sessions = sorted((r for r in price_returns if r.get("price_return") is not None), key=lambda r: r["date"])
+    sessions = sorted(price_returns, key=lambda r: r["date"])
     out = []
     for i, row in enumerate(sessions):
         for horizon in horizons:
@@ -89,19 +90,22 @@ def build_relative_strength(price_returns: list[dict], benchmark_rows: list[dict
             if len(window) != horizon:
                 quality, note = "unavailable", "insufficient_instrument_history"
             else:
-                aligned = [benchmark.get(x["date"]) for x in window]
-                if any(x is None for x in aligned):
-                    quality, note = "unavailable", "missing_benchmark_sessions"
+                stock_returns = [_d(x.get(return_field)) for x in window]
+                if any(x is None for x in stock_returns):
+                    quality, note = "unavailable", "missing_instrument_return_sessions"
                 else:
-                    for stock_row, bench_ret in zip(window, aligned):
-                        stock_ret = _d(stock_row.get("price_return"))
-                        if stock_ret is None or Decimal(1) + stock_ret <= 0 or Decimal(1) + bench_ret <= 0:
-                            quality, note = "unavailable", "invalid_return_factor"
-                            break
-                        ir *= Decimal(1) + stock_ret
-                        br *= Decimal(1) + bench_ret
-                    if quality == "complete":
-                        rs = ir / br - Decimal(1)
+                    aligned = [benchmark.get(x["date"]) for x in window]
+                    if any(x is None for x in aligned):
+                        quality, note = "unavailable", "missing_benchmark_sessions"
+                    else:
+                        for stock_ret, bench_ret in zip(stock_returns, aligned):
+                            if Decimal(1) + stock_ret <= 0 or Decimal(1) + bench_ret <= 0:
+                                quality, note = "unavailable", "invalid_return_factor"
+                                break
+                            ir *= Decimal(1) + stock_ret
+                            br *= Decimal(1) + bench_ret
+                        if quality == "complete":
+                            rs = ir / br - Decimal(1)
             out.append({
                 "ins_code": row["ins_code"], "date": row["date"], "benchmark_id": benchmark_id,
                 "benchmark_type": benchmark_type, "horizon_sessions": horizon,

@@ -44,7 +44,7 @@ For 21, 63, 126 and 252 observed return sessions:
 
 `RS = (1 + stock_compounded_return) / (1 + benchmark_compounded_return) - 1`
 
-The instrument leg currently uses raw TSETMC close returns; the benchmark is the same-market official TSETMC daily index series. TSE uses index code `32097828799138957`; IFB and IFB Base use `43685683301327984`. Cross-sectional ranks are recalculated across symbols with the same date, benchmark and horizon.
+The instrument leg uses BRSAPI type-3 adjusted total returns; the benchmark leg uses the same-market official TSETMC daily index series. This aligns the stock leg with the dividend/corporate-action-adjusted series instead of comparing it with raw close returns. TSE uses index code `32097828799138957`; IFB and IFB Base use `43685683301327984`. Cross-sectional ranks are recalculated across symbols with the same date, benchmark and horizon. The source index is stored as published; the method/version and benchmark code are retained with the observations.
 
 ### Rotation
 
@@ -54,7 +54,7 @@ Expected constituent count remains NULL until a verified date-specific eligible 
 
 ## Membership history
 
-TSETMC InstrumentIdentity and BRSAPI Symbol provide current classification snapshots, not a complete historic membership calendar. The collector records every observation with provider, timestamp and raw response. An observation is valid as-of the observation date; it is never projected into prior dates. Effective intervals are used only when independently verified dates are supplied.
+TSETMC InstrumentIdentity and BRSAPI Symbol provide current classification snapshots, not a complete historic membership calendar. The collector records every observation with provider, timestamp and raw response. The latest known snapshot is applied from its Tehran-local observation date forward until a newer observation supersedes it; it is never projected into prior dates. This is an as-of, forward-only estimate, not proof of the legal effective date. Explicit effective intervals are used only when independently verified dates are supplied. Rotation remains partial until the full eligible constituent denominator is verified.
 
 ## Compatibility and security
 
