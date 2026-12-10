@@ -329,6 +329,109 @@ class Repository:
         return [dict(r) for r in rows]
 
 
+
+    # ------------------------------------------------ instrument analytics datasets (schema v4)
+    def append_classification_observation(self, ins_code: str, row: dict) -> None:
+        """Append a dated observation; never infer membership effective dates."""
+        with self.conn:
+            self.conn.execute(
+                """INSERT OR IGNORE INTO instrument_classification_history(
+                   ins_code,observed_at,effective_from,effective_to,sector_code,sector_name,
+                   subsector_code,subsector_name,membership_basis,quality_status,
+                   source_endpoint,source_url,raw_json)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (ins_code,row.get("observed_at") or utcnow(),row.get("effective_from"),row.get("effective_to"),
+                 row.get("sector_code"),row.get("sector_name"),row.get("subsector_code"),row.get("subsector_name"),
+                 row.get("membership_basis","first_observed"),row.get("quality_status","observed"),
+                 row["source_endpoint"],row["source_url"],
+                 json.dumps(row.get("raw"),ensure_ascii=False,default=_json_default)))
+
+    def get_classification_history(self, ins_code: str) -> list[dict]:
+        return [dict(r) for r in self.conn.execute(
+            "SELECT * FROM instrument_classification_history WHERE ins_code=? ORDER BY observed_at", (ins_code,))]
+
+    def get_latest_classification_membership(self, ins_code: str) -> dict | None:
+        row = self.conn.execute(
+            """SELECT * FROM instrument_classification_history
+               WHERE ins_code=? ORDER BY observed_at DESC LIMIT 1""", (ins_code,)).fetchone()
+        return dict(row) if row else None
+
+    def replace_instrument_returns(self, ins_code: str, rows: list[dict]) -> int:
+        with self.conn:
+            for row in rows:
+                self.conn.execute(
+                    """INSERT OR REPLACE INTO instrument_return_daily(
+                       ins_code,date,methodology_version,price_close,previous_price_close,price_return,
+                       price_return_index,cash_dividend_per_share,dividend_event_count,corporate_action_factor,
+                       total_return,total_return_index,quality_status,quality_notes,calculated_at)
+                       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    (ins_code,row["date"],row["methodology_version"],db_num(row.get("price_close")),
+                     db_num(row.get("previous_price_close")),db_num(row.get("price_return")),
+                     db_num(row.get("price_return_index")),db_num(row.get("cash_dividend_per_share")),
+                     row.get("dividend_event_count",0),db_num(row.get("corporate_action_factor")),
+                     db_num(row.get("total_return")),db_num(row.get("total_return_index")),
+                     row["quality_status"],row.get("quality_notes"),utcnow()))
+        return len(rows)
+
+    def get_instrument_returns(self, ins_code: str, methodology_version: str | None = None) -> list[dict]:
+        if methodology_version:
+            rows = self.conn.execute(
+                """SELECT * FROM instrument_return_daily WHERE ins_code=? AND methodology_version=?
+                   ORDER BY date""",(ins_code,methodology_version)).fetchall()
+        else:
+            rows = self.conn.execute(
+                """SELECT * FROM instrument_return_daily WHERE ins_code=? ORDER BY date,methodology_version""",
+                (ins_code,)).fetchall()
+        return [dict(r) for r in rows]
+
+    def replace_instrument_relative_strength(self, ins_code: str, rows: list[dict]) -> int:
+        with self.conn:
+            self.conn.execute("DELETE FROM instrument_relative_strength_daily WHERE ins_code=?", (ins_code,))
+            for row in rows:
+                self.conn.execute(
+                    """INSERT OR REPLACE INTO instrument_relative_strength_daily(
+                       ins_code,date,benchmark_id,benchmark_type,horizon_sessions,methodology_version,
+                       instrument_cumulative_return,benchmark_cumulative_return,relative_strength,
+                       relative_strength_rank,observations_count,quality_status,quality_notes,calculated_at)
+                       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    (ins_code,row["date"],row["benchmark_id"],row["benchmark_type"],row["horizon_sessions"],
+                     row["methodology_version"],db_num(row.get("instrument_cumulative_return")),
+                     db_num(row.get("benchmark_cumulative_return")),db_num(row.get("relative_strength")),
+                     row.get("relative_strength_rank"),row.get("observations_count",0),row["quality_status"],
+                     row.get("quality_notes"),utcnow()))
+        return len(rows)
+
+    def get_instrument_relative_strength(self, ins_code: str) -> list[dict]:
+        return [dict(r) for r in self.conn.execute(
+            """SELECT * FROM instrument_relative_strength_daily WHERE ins_code=? ORDER BY date,benchmark_id,horizon_sessions""",
+            (ins_code,))]
+
+    def replace_group_rotation(self, rows: list[dict]) -> int:
+        with self.conn:
+            for row in rows:
+                self.conn.execute(
+                    """INSERT OR REPLACE INTO group_rotation_daily(
+                       group_level,group_code,date,horizon_sessions,benchmark_id,methodology_version,group_name,
+                       relative_strength,rank,rank_change,constituents_expected,constituents_with_data,
+                       coverage_ratio,quality_status,quality_notes,calculated_at)
+                       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    (row["group_level"],row["group_code"],row["date"],row["horizon_sessions"],row["benchmark_id"],
+                     row["methodology_version"],row.get("group_name"),db_num(row.get("relative_strength")),
+                     row.get("rank"),row.get("rank_change"),row.get("constituents_expected"),
+                     row.get("constituents_with_data"),db_num(row.get("coverage_ratio")),row["quality_status"],
+                     row.get("quality_notes"),utcnow()))
+        return len(rows)
+
+    def get_group_rotation(self, *, date: str | None = None, horizon_sessions: int | None = None) -> list[dict]:
+        sql = "SELECT * FROM group_rotation_daily WHERE 1=1"
+        args = []
+        if date is not None:
+            sql += " AND date=?"; args.append(date)
+        if horizon_sessions is not None:
+            sql += " AND horizon_sessions=?"; args.append(horizon_sessions)
+        sql += " ORDER BY date,benchmark_id,horizon_sessions,rank"
+        return [dict(r) for r in self.conn.execute(sql,args)]
+
     # ------------------------------------------------ sector-index source datasets
     def upsert_instrument_classification(self, ins_code: str, row: dict) -> None:
         with self.conn:

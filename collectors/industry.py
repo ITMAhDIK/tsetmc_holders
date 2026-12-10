@@ -47,7 +47,22 @@ def collect_instrument_classification(client: TsetmcClient, repo: Repository, cf
         return None
     row.update(source_endpoint="Instrument/GetInstrumentIdentity", source_url=url)
     repo.upsert_instrument_classification(ins, row)
-    present = bool(row["c_sec_val"] or row["l_sec_val"] or row["c_so_sec_val"] or row["l_so_sec_val"])
+    # Current identity data is an observation, NOT proof of historical effective dates.
+    repo.append_classification_observation(ins, {
+        "observed_at": None,
+        "effective_from": None,
+        "effective_to": None,
+        "sector_code": row.get("c_sec_val"),
+        "sector_name": row.get("l_sec_val"),
+        "subsector_code": row.get("c_so_sec_val"),
+        "subsector_name": row.get("l_so_sec_val"),
+        "membership_basis": "first_observed",
+        "quality_status": "current_identity_observation",
+        "source_endpoint": row["source_endpoint"],
+        "source_url": url,
+        "raw": row.get("raw"),
+    })
+    present = bool(row["c_sec_val"] or row["c_so_sec_val"])
     repo.set_coverage(ins, "instrument_identity", "classification", "ok" if present else "empty",
                       1 if present else 0, "industry/sub-industry fields parsed")
     return row

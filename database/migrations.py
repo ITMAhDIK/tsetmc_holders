@@ -12,7 +12,7 @@ import datetime as dt
 import sqlite3
 from pathlib import Path
 
-TARGET_VERSION = 3
+TARGET_VERSION = 4
 
 V2_TABLES = """
 CREATE TABLE IF NOT EXISTS source_observations (
@@ -224,3 +224,46 @@ def migrate(conn: sqlite3.Connection, path: str | Path, existing_db: bool,
         conn.executescript(V3_TABLES)
         conn.execute(f"PRAGMA user_version={TARGET_VERSION}")
     return report
+
+
+ANALYTICS_TABLES = """
+CREATE TABLE IF NOT EXISTS instrument_classification_history (
+ ins_code TEXT NOT NULL, observed_at TEXT NOT NULL, effective_from TEXT, effective_to TEXT,
+ sector_code TEXT, sector_name TEXT, subsector_code TEXT, subsector_name TEXT,
+ membership_basis TEXT NOT NULL, quality_status TEXT NOT NULL,
+ source_endpoint TEXT NOT NULL, source_url TEXT NOT NULL, raw_json TEXT,
+ PRIMARY KEY(ins_code, observed_at)
+);
+CREATE INDEX IF NOT EXISTS idx_class_hist_sector_observed ON instrument_classification_history(sector_code, observed_at);
+CREATE INDEX IF NOT EXISTS idx_class_hist_ins_effective ON instrument_classification_history(ins_code, effective_from, effective_to);
+
+CREATE TABLE IF NOT EXISTS instrument_return_daily (
+ ins_code TEXT NOT NULL, date TEXT NOT NULL, methodology_version TEXT NOT NULL,
+ price_close NUMERIC, previous_price_close NUMERIC, price_return NUMERIC, price_return_index NUMERIC,
+ cash_dividend_per_share NUMERIC, dividend_event_count INTEGER NOT NULL DEFAULT 0,
+ corporate_action_factor NUMERIC, total_return NUMERIC, total_return_index NUMERIC,
+ quality_status TEXT NOT NULL, quality_notes TEXT, calculated_at TEXT NOT NULL,
+ PRIMARY KEY(ins_code, date, methodology_version)
+);
+CREATE INDEX IF NOT EXISTS idx_instrument_return_date ON instrument_return_daily(date, methodology_version);
+
+CREATE TABLE IF NOT EXISTS instrument_relative_strength_daily (
+ ins_code TEXT NOT NULL, date TEXT NOT NULL, benchmark_id TEXT NOT NULL, benchmark_type TEXT NOT NULL,
+ horizon_sessions INTEGER NOT NULL, methodology_version TEXT NOT NULL,
+ instrument_cumulative_return NUMERIC, benchmark_cumulative_return NUMERIC, relative_strength NUMERIC,
+ relative_strength_rank INTEGER, observations_count INTEGER NOT NULL,
+ quality_status TEXT NOT NULL, quality_notes TEXT, calculated_at TEXT NOT NULL,
+ PRIMARY KEY(ins_code,date,benchmark_id,horizon_sessions,methodology_version)
+);
+CREATE INDEX IF NOT EXISTS idx_instrument_rs_rank ON instrument_relative_strength_daily(date,benchmark_id,horizon_sessions,relative_strength_rank);
+
+CREATE TABLE IF NOT EXISTS group_rotation_daily (
+ group_level TEXT NOT NULL, group_code TEXT NOT NULL, date TEXT NOT NULL,
+ horizon_sessions INTEGER NOT NULL, benchmark_id TEXT NOT NULL, methodology_version TEXT NOT NULL,
+ group_name TEXT, relative_strength NUMERIC, rank INTEGER, rank_change INTEGER,
+ constituents_expected INTEGER, constituents_with_data INTEGER, coverage_ratio NUMERIC,
+ quality_status TEXT NOT NULL, quality_notes TEXT, calculated_at TEXT NOT NULL,
+ PRIMARY KEY(group_level,group_code,date,horizon_sessions,benchmark_id,methodology_version)
+);
+CREATE INDEX IF NOT EXISTS idx_group_rotation_rank ON group_rotation_daily(date,horizon_sessions,benchmark_id,rank);
+"""
