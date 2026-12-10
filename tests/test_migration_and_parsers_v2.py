@@ -116,7 +116,7 @@ def test_failed_migration_closes_connection_and_can_be_retried(tmp_path, monkeyp
     monkeypatch.setattr(migrations, "V2_TABLES", original_script)
 
     conn = connect(db)
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 3
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 5
     assert conn.execute("SELECT COUNT(*) FROM companies").fetchone()[0] == len(before[2]["companies"])
     conn.close()
     assert _db_snapshot(first_backup) == before  # retry did not overwrite the original backup
