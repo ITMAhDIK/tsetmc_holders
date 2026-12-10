@@ -330,6 +330,38 @@ class Repository:
 
 
 
+
+    def rebuild_instrument_analytics(self, ins_code: str, *, benchmark_rows: list[dict] | None = None,
+                                     horizons=(21,63,126,252)) -> dict:
+        from services.instrument_analytics import build_group_rotation, build_instrument_returns, build_relative_strength
+        prices = self.get_trading_days(ins_code)
+        returns = build_instrument_returns(prices)
+        self.replace_instrument_returns(ins_code, returns)
+        rs_rows = []
+        if benchmark_rows is not None:
+            rs_rows = build_relative_strength(returns, benchmark_rows, horizons=horizons)
+            self.replace_instrument_relative_strength(ins_code, rs_rows)
+        history = self.get_classification_history(ins_code)
+        membership = {}
+        # Only map dates that fall inside an explicitly evidenced effective interval.
+        # first_observed observations intentionally do not backfill prior dates.
+        for h in history:
+            if h.get("membership_basis") not in ("source_effective_date", "backfilled_verified"):
+                continue
+            start, end = h.get("effective_from"), h.get("effective_to")
+            if not start:
+                continue
+            for p in prices:
+                if p["date"] >= start and (not end or p["date"] <= end):
+                    membership[(ins_code,p["date"])] = {"sector_code":h.get("sector_code"),
+                        "sector_name":h.get("sector_name"),"subsector_code":h.get("subsector_code"),
+                        "subsector_name":h.get("subsector_name")}
+        rotation = build_group_rotation(rs_rows,membership) if rs_rows else []
+        if rotation:
+            self.replace_group_rotation(rotation)
+        return {"price_return_rows":len(returns),"relative_strength_rows":len(rs_rows),
+                "group_rotation_rows":len(rotation),"benchmark_available":benchmark_rows is not None}
+
     # ------------------------------------------------ instrument analytics datasets (schema v4)
     def append_classification_observation(self, ins_code: str, row: dict) -> None:
         """Append a dated observation; never infer membership effective dates."""

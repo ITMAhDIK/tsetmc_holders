@@ -93,6 +93,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--no-update", dest="update", action="store_false",
                    help="skip completed symbols entirely (the pre-2026-12-01 behaviour)")
     p.add_argument("--export-only", action="store_true", help="no network: export from the local database")
+    p.add_argument("--rebuild-analytics", action="store_true", help="rebuild per-instrument price return analytics from stored data; no network")
     # Stage 47: History-only recovery.  Retries exactly the eligible
     # GetInstrumentHistory dates (see collectors/total_shares.py) for
     # one explicitly selected instrument, without prices, snapshots,
@@ -254,10 +255,29 @@ def main(argv: list[str] | None = None) -> int:
         print("error: an equities mode cannot be combined with --symbol/--all/--export-only/--recover-history",
               file=sys.stderr)
         return 2
+    if args.rebuild_analytics and (args.symbol or args.all or args.export_only or args.recover_history or equities_mode):
+        print("error: --rebuild-analytics is a standalone local-database mode", file=sys.stderr)
+        return 2
+    if args.rebuild_analytics:
+        log = setup_logging(cfg.log_dir, logging.DEBUG if args.verbose else logging.INFO)
+        conn = connect(cfg.db_path)
+        repo = Repository(conn)
+        try:
+            rows = repo.conn.execute("SELECT ins_code,symbol FROM companies ORDER BY symbol").fetchall()
+            if args.limit is not None:
+                rows = rows[:args.limit]
+            for item in rows:
+                summary = repo.rebuild_instrument_analytics(item["ins_code"])
+                log.info("Analytics %s: price_return_rows=%d; RS/rotation await verified benchmark data",
+                         item["symbol"], summary["price_return_rows"])
+            return 0
+        finally:
+            conn.close()
+
     if args.export_only and not args.symbol:
         print("error: --export-only requires --symbol", file=sys.stderr)
         return 2
-    if not (args.symbol or args.all or equities_mode or args.export_only or args.recover_history):
+    if not (args.symbol or args.all or equities_mode or args.export_only or args.recover_history or args.rebuild_analytics):
         print("error: one of --symbol, --all, --discover-equities, --download-equities, "
               "--resume-equities, --export-pending is required", file=sys.stderr)
         return 2
