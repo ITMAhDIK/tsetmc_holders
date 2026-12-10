@@ -1,6 +1,8 @@
 """Persist authoritative TSETMC industry and sub-industry identity fields."""
 from __future__ import annotations
 
+import datetime
+
 from config import Config
 from database.repository import Repository
 from providers.tsetmc import endpoints as ep
@@ -49,7 +51,7 @@ def collect_instrument_classification(client: TsetmcClient, repo: Repository, cf
     repo.upsert_instrument_classification(ins, row)
     # Current identity data is an observation, NOT proof of historical effective dates.
     repo.append_classification_observation(ins, {
-        "observed_at": None,
+        "observed_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "effective_from": None,
         "effective_to": None,
         "sector_code": row.get("c_sec_val"),
