@@ -112,10 +112,12 @@ def main(argv=None) -> int:
                 endpoint = "brsapi_adjusted_prices"
                 if not args.force:
                     existing = repo.conn.execute(
-                        """SELECT download_id,row_count,first_date,last_date
-                           FROM instrument_adjusted_price_downloads
-                           WHERE ins_code=? AND provider='brsapi_candlestick_type_3'
-                           ORDER BY retrieved_at DESC,download_id DESC LIMIT 1""", (ins,)
+                        """SELECT d.download_id,d.row_count,d.first_date,d.last_date
+                           FROM instrument_adjusted_price_downloads d
+                           JOIN instrument_adjusted_prices p ON p.download_id=d.download_id
+                           WHERE d.ins_code=? AND d.provider='brsapi_candlestick_type_3'
+                           GROUP BY d.download_id,d.row_count,d.first_date,d.last_date
+                           LIMIT 1""", (ins,)
                     ).fetchone()
                     if existing:
                         results.append({
@@ -145,10 +147,12 @@ def main(argv=None) -> int:
                         continue
                     count = repo.upsert_adjusted_prices(ins, candles, response.safe_url)
                     batch = repo.conn.execute(
-                        """SELECT download_id,retrieved_at,first_date,last_date,content_sha256
-                           FROM instrument_adjusted_price_downloads
-                           WHERE ins_code=? AND provider='brsapi_candlestick_type_3'
-                           ORDER BY retrieved_at DESC,download_id DESC LIMIT 1""", (ins,)
+                        """SELECT d.download_id,d.retrieved_at,d.first_date,d.last_date,d.content_sha256
+                           FROM instrument_adjusted_price_downloads d
+                           JOIN instrument_adjusted_prices p ON p.download_id=d.download_id
+                           WHERE d.ins_code=? AND d.provider='brsapi_candlestick_type_3'
+                           GROUP BY d.download_id,d.retrieved_at,d.first_date,d.last_date,d.content_sha256
+                           LIMIT 1""", (ins,)
                     ).fetchone()
                     repo.set_coverage(ins, endpoint, "all", "ok", count,
                                       f"type=3 atomic snapshot; download_id={batch['download_id']}")
