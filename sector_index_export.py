@@ -289,11 +289,20 @@ def export_bundle(snapshot_db,output_dir,*,start_date=None,end_date=None,group_c
                     _expr(hcols,"source_url","source_url").replace(" AS source_url",""),
                     _expr(hcols,"raw_json","raw_json").replace(" AS raw_json",""),
                 ]
+                history_filters=["ih.ins_code IN ("+_ph(ids)+")"]
+                history_args=list(ids)
+                if start:
+                    history_filters.append("("+observed_date_expr+")>=?")
+                    history_args.append(start)
+                if end:
+                    history_filters.append("("+observed_date_expr+")<=?")
+                    history_args.append(end)
                 membership_q=("SELECT "+",".join(history_select)+
-                    " FROM instrument_classification_history ih WHERE ih.ins_code IN ("+
-                    _ph(ids)+") ORDER BY observed_date,ih.observed_at,ih.ins_code")
+                    " FROM instrument_classification_history ih WHERE "+
+                    " AND ".join(history_filters)+
+                    " ORDER BY observed_date,ih.observed_at,ih.ins_code")
                 files+=_write_dataset(stage,"membership_history",MEMBERSHIP_COLUMNS,
-                                       conn.execute(membership_q,ids),True,2)
+                                       conn.execute(membership_q,history_args),True,2)
             else:
                 files+=_write_dataset(stage,"membership_history",MEMBERSHIP_COLUMNS,[])
 
