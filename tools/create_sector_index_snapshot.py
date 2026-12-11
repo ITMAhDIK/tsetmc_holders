@@ -29,6 +29,12 @@ ELIGIBLE_TABLES = (
     "dividend_notices",
     "data_gaps",
     "collection_coverage",
+    "instrument_classification_history",
+    "instrument_adjusted_prices",
+    "instrument_adjusted_price_batches",
+    "instrument_adjusted_price_batch_state",
+    "market_indices",
+    "market_index_daily",
 )
 REQUIRED_TABLES = ("companies", "equity_universe", "trading_days", "company_share_counts")
 MARKETS = ("TSE", "IFB", "IFB_BASE")
@@ -275,8 +281,12 @@ def create_scoped_snapshot(
             for table in ELIGIBLE_TABLES:
                 if not _table_exists(read_conn, table):
                     continue
+                # The benchmark catalog/history has no ins_code key and is
+                # intentionally small. Retain it intact so the scoped index
+                # sample contains both official TSE and IFB benchmark series.
+                selected_ids = None if table in ("market_indices", "market_index_daily") else eligible_ids
                 counts[table] = _copy_table(
-                    read_conn, write_conn, table, eligible_ids,
+                    read_conn, write_conn, table, selected_ids,
                     started=started, max_seconds=max_read_seconds,
                     wal_path=source, initial_wal_size=initial_wal_size,
                     max_wal_growth_bytes=max_wal_growth_bytes,
