@@ -85,7 +85,7 @@ The scoped snapshot and CSV bundle also carry the already-persisted analytics ta
 - `instrument_relative_strength`: instrument and benchmark compounded returns, relative-strength value/rank, benchmark ID/type, horizon, return basis and methodology version.
 - `group_rotation`: sector/subsector relative strength, rank movement, expected/observed constituent counts, coverage ratio, group total/cap-weighted returns, individual/legal flow and advance/decline/flat breadth fields.
 
-These are exported as stored, derived results. This pipeline does not recalculate them or upgrade a `partial` quality status to complete. Retain methodology versions, benchmark IDs, return basis and quality labels when using them. A downstream index builder can inspect and compare these series with its own calculations; it should not treat their existence as proof that the relevant methodology gate has passed.
+These are exported as stored, derived results. The current instrument RS pipeline declares `return_basis=raw_price_vs_official_index`: raw TSETMC price return versus the same-market official price-index return. Group-rotation RS uses this price basis, while its equal-/cap-weighted group-return fields use the separate type-3 adjusted-return proxy. This separation matters: the current RS leg is not the type-3 total-return leg. This pipeline does not recalculate the analytics or upgrade a `partial` quality status to complete. Retain methodology versions, benchmark IDs, return basis and quality labels when using them. A downstream index builder can inspect and compare these series with its own calculations; it should not treat their existence as proof that the relevant methodology gate has passed.
 
 ### Official market benchmarks
 
