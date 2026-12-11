@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from sector_index_export import ExportError, export_bundle, verify_bundle
+from sector_index_export import ExportError, export_bundle, verify_bundle, _write_dataset
 
 
 INS = "1234567890123456"
@@ -431,3 +431,22 @@ def test_export_supports_legacy_corporate_actions_schema_without_extended_column
     assert action["effective_date"] == ""
     assert action["event_date"] == ""
     assert action["verification_status"] == ""
+
+
+
+def test_partitioned_export_rejects_nonchronological_months_instead_of_overwriting(tmp_path):
+    rows = [
+        ("A", "2026-01-05"),
+        ("A", "2026-03-05"),
+        ("B", "2026-02-05"),
+    ]
+    with pytest.raises(ExportError, match="chronologically"):
+        _write_dataset(
+            tmp_path, "membership_history",
+            ["ins_code", "observed_date"], rows,
+            partitioned=True, date_index=1,
+        )
+    january = tmp_path / "membership_history" / "membership_history_202601.csv.gz"
+    assert january.is_file()
+    assert len(read_gzip_csv(january)) == 1
+    assert not (tmp_path / "membership_history" / "membership_history_202602.csv.gz").exists()
