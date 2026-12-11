@@ -638,29 +638,75 @@ class Repository:
 
     def upsert_adjusted_prices(self, ins_code: str, rows: list[dict], source_url: str,
                                provider: str = "brsapi_candlestick_type_3") -> int:
-        from itertools import islice
-        total = 0
-        iterator = iter(rows)
-        while True:
-            chunk = list(islice(iterator, 500))
-            if not chunk:
-                break
-            with self.conn:
-                self.conn.executemany(
-                    """INSERT INTO instrument_adjusted_prices(
-                       ins_code,date,open,high,low,close,volume,provider,source_endpoint,
-                       source_url,raw_json,retrieved_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
-                       ON CONFLICT(ins_code,date,provider) DO UPDATE SET
-                       open=excluded.open,high=excluded.high,low=excluded.low,close=excluded.close,
-                       volume=excluded.volume,source_url=excluded.source_url,raw_json=excluded.raw_json,
-                       retrieved_at=excluded.retrieved_at""",
-                    [(ins_code,row["date"],db_num(row.get("open")),db_num(row.get("high")),
-                      db_num(row.get("low")),db_num(row["close"]),row.get("volume"),provider,
-                      "Candlestick.php?type=3",source_url,
-                      json.dumps(row.get("raw",{}),ensure_ascii=False,default=_json_default),utcnow())
-                     for row in chunk])
-            total += len(chunk)
-        return total
+        """Atomically replace one provider's complete adjusted-candle snapshot.
+
+        The endpoint currently returns a whole type-3 series. Treat each successful,
+        non-empty response as a single version: never row-upsert a new response over
+        older dates, which could mix different back-adjustment bases. The receipt
+        table retains download metadata; the price table contains only the latest
+        committed snapshot for this instrument/provider. Empty responses are a
+        no-op and never erase a previously stored series.
+        """
+        import hashlib
+
+        if not rows:
+            return 0
+
+        normalized = sorted(rows, key=lambda row: str(row["date"]))
+        dates = [str(row["date"]) for row in normalized]
+        if len(set(dates)) != len(dates):
+            raise ValueError("adjusted-price snapshot contains duplicate dates")
+        if any(not day for day in dates):
+            raise ValueError("adjusted-price snapshot contains an empty date")
+        payload = [
+            {
+                "date": str(row["date"]),
+                "open": None if row.get("open") is None else str(row.get("open")),
+                "high": None if row.get("high") is None else str(row.get("high")),
+                "low": None if row.get("low") is None else str(row.get("low")),
+                "close": str(row["close"]),
+                "volume": row.get("volume"),
+            }
+            for row in normalized
+        ]
+        content_sha256 = hashlib.sha256(
+            json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        ).hexdigest()
+        retrieved_at = utcnow()
+        download_id = hashlib.sha256(
+            (ins_code + "\\0" + provider + "\\0" + retrieved_at + "\\0" + content_sha256).encode("utf-8")
+        ).hexdigest()[:32]
+
+        # One transaction covers receipt creation, deletion and reinsertion. A
+        # crash cannot leave a half-old/half-new adjusted series visible.
+        with self.conn:
+            self.conn.execute(
+                """INSERT INTO instrument_adjusted_price_downloads(
+                   download_id,ins_code,provider,source_endpoint,source_url,retrieved_at,
+                   row_count,first_date,last_date,content_sha256,response_type,status)
+                   VALUES (?,?,?,?,?,?,?,?,?,?, '3','complete')""",
+                (download_id, ins_code, provider, "Candlestick.php?type=3", source_url,
+                 retrieved_at, len(normalized), dates[0], dates[-1], content_sha256),
+            )
+            self.conn.execute(
+                "DELETE FROM instrument_adjusted_prices WHERE ins_code=? AND provider=?",
+                (ins_code, provider),
+            )
+            self.conn.executemany(
+                """INSERT INTO instrument_adjusted_prices(
+                   ins_code,date,open,high,low,close,volume,provider,source_endpoint,
+                   source_url,raw_json,retrieved_at,download_id)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                [
+                    (ins_code, str(row["date"]), db_num(row.get("open")), db_num(row.get("high")),
+                     db_num(row.get("low")), db_num(row["close"]), row.get("volume"), provider,
+                     "Candlestick.php?type=3", source_url,
+                     json.dumps(row.get("raw", {}), ensure_ascii=False, default=_json_default),
+                     retrieved_at, download_id)
+                    for row in normalized
+                ],
+            )
+        return len(normalized)
 
     def get_adjusted_prices(self, ins_code: str, provider: str = "brsapi_candlestick_type_3") -> list[dict]:
         if not self.conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='instrument_adjusted_prices'").fetchone():
