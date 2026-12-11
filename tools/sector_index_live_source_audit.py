@@ -669,7 +669,8 @@ def render_markdown(report: dict[str, Any]) -> str:
     ]
     for row in universe.get("current_group_register", []):
         lines.append("| %s | %s | %s |" % (
-            row.get("group_code"), row.get("group_name"), row.get("eligible_instrument_count"),\n            row.get("tse_instrument_count"), row.get("ifb_instrument_count"), row.get("ifb_base_instrument_count")
+            row.get("group_code"), row.get("group_name"), row.get("eligible_instrument_count"),
+            row.get("tse_instrument_count"), row.get("ifb_instrument_count"), row.get("ifb_base_instrument_count")
         ))
     lines.extend([
         "",
