@@ -12,7 +12,7 @@ A consistent scoped read still holds a reader snapshot while it runs. Before usi
 
 The export command then opens the supplied **scoped snapshot** using SQLite URI `mode=ro` and `PRAGMA query_only=ON`. It starts a read transaction on that compact snapshot and writes only the bundle output directory.
 
-## Contract v1.0
+## Contract v1.1 — schema v6 inputs
 
 The bundle uses deterministic gzip-compressed UTF-8 CSV, plus JSON quality reports. It uses the Python standard library only; Parquet is not required. CSV numeric values are emitted as text without application rounding. NULL is an empty field. Dates are Gregorian ISO YYYY-MM-DD; source Jalali dates remain in separate fields.
 
@@ -21,7 +21,12 @@ Bundle layout:
 - manifest.json
 - checksums.sha256
 - universe/universe.csv.gz (the complete stored universe: eligible, excluded and review)
-- classifications/classifications.csv.gz (current classification snapshot only)
+- classifications/classifications.csv.gz (latest TSETMC identity snapshot)
+- membership_history/membership_history_YYYYMM.csv.gz (all stored point-in-time classification observations, source/effective dates and membership basis)
+- adjusted_prices/adjusted_prices_YYYYMM.csv.gz (active BRSAPI type-3 candles with batch identity and revision metadata)
+- adjusted_price_batches/adjusted_price_batches.csv.gz (one row per captured type-3 response batch)
+- benchmark_catalog/benchmark_catalog.csv.gz (official TSE and IFB benchmark descriptors)
+- benchmarks/benchmarks_YYYYMM.csv.gz (official TSE/IFB daily price-index levels)
 - unresolved_classification/unresolved_classification.csv.gz (exact eligible ordinary IDs without a current industry code)
 - prices/prices_YYYYMM.csv.gz
 - shares/shares_YYYYMM.csv.gz
@@ -39,7 +44,7 @@ The manifest records contract version, export mode, source repository commit whe
 
 The complete stored equity_universe is exported to universe/universe.csv.gz, including eligible, excluded and review decisions. Price, shares and per-instrument evidence datasets are limited to the selected ordinary-equity IDs: decision=eligible, kind=ordinary_equity and market in TSE, IFB or IFB_BASE. Group filtering is an exact current classification lookup by ins_code. Ticker text is never used as an identity key.
 
-The current industry/sub-industry classification comes from instrument_classifications. It is a current snapshot only. It is not converted into sector_index_constituents and does not create valid_from/valid_to membership intervals.
+The latest industry/sub-industry snapshot comes from instrument_classifications. The `membership_history` dataset separately exports every stored `instrument_classification_history` observation, including `observed_at`, optional `observed_date`, explicit `effective_from`/`effective_to`, provider, source and `membership_basis`. `first_observed` and `brsapi_observed_snapshot` are forward-only observations, not verified legal effective dates. Only `source_effective_date` and `backfilled_verified` with explicit dates may be treated as verified intervals. The exporter does not fabricate intervals or project a current classification backwards.
 
 ### Prices
 
@@ -59,6 +64,20 @@ The shares_asof dataset adds one row for every exported daily price observation.
 
 An observed_asof row is suitable for an index input only as a last-known observed share count. Its age remains visible for validation and methodology review. No age threshold is invented by this exporter. If the approved index methodology requires a maximum age, that rule must be added and tested as a separate gate. A missing_asof row is not converted to zero or filled from the current share count.
 
+### BRSAPI type-3 adjusted candles and download lineage
+
+`adjusted_prices` exports the currently active `instrument_adjusted_prices` read model. Each row is linked to an active download batch when available. `adjusted_price_batches` records the response batch ID, provider, endpoint, source URL, retrieval timestamp, first/last dates, row count, content SHA-256, previous batch, overlap comparison counts, history-revision flag, and explicit semantics/completeness status.
+
+Starting with schema v6, every successful type-3 response replaces the active instrument/provider history atomically. This prevents the old row-wise upsert path from leaving dates from multiple responses mixed together. Previous batch metadata remains available. When a new response changes values on overlapping dates, `history_revision_detected=1` and the changed/compared row counts are exported. The batch record is evidence of one captured response, not proof that the provider returned a complete all-time history.
+
+**Adjustment semantics remain unverified.** The provider documentation describes type 3 as an adjusted-close total-return proxy and says CODAL DPS is not added again, but this repository has not independently verified whether the adjustment includes cash dividends, capital increases, bonus shares, all action types, nor whether each download re-back-adjusts the entire historical series. The export labels these points `vendor_type3_components_unverified` and `single_response_snapshot_history_completeness_unverified`; it must not be represented to Claude as independently confirmed vendor semantics. The batch overlap comparison can detect observed revisions between our successive downloads, but cannot establish why the vendor changed the values.
+
+### Official market benchmarks
+
+`benchmark_catalog` and `benchmarks` include both official index series, regardless of the selected equity group: TSE `32097828799138957` and IFB `43685683301327984`. These are official published index levels and are treated as **price-index** benchmarks. A group containing TSE and IFB constituents is not assigned a synthetic composite benchmark by this exporter. The policy choice for such mixed groups remains an explicit methodology decision.
+
+**Comparability warning:** BRSAPI type-3 adjusted closes are documented as a total-return proxy, while the official index series are price indices. Comparing the two legs directly is not like-for-like. A price-relative-strength calculation should use raw stock prices against price-index benchmarks; an adjusted/TR-relative-strength calculation requires a total-return benchmark or an explicit, approved methodology exception.
+
 ### Corporate actions and price adjustments
 
 corporate_actions are exported as raw evidence with the source endpoint/category, raw action type, old/new shares, reported ratio, source URL and stored verification label. A generic capital increase is not rewritten as a bonus issue, rights issue or split. Dated-share-derived changes, share-change feed records and price-adjustment feed records remain separately identifiable.
@@ -75,13 +94,13 @@ quality/quality.csv.gz retains source data_gaps. quality/coverage.json retains p
 
 ## CLI
 
-The command accepts only a caller-prepared snapshot. It never defaults to a live production path.
+The command accepts only a caller-prepared snapshot. It never defaults to a live production path. The export tool and selected-group sample extractor operate only on the explicit snapshot file; neither contacts production nor runs the collectors.
 
 First create a **scoped** snapshot after an operator has checked production load, WAL growth and free disk space:
 
     python tools/create_sector_index_snapshot.py --source-db /srv/tloomberg/source/tsetmc_holdings.sqlite --destination-db /safe/snapshots/sector-index-source.sqlite --minimum-free-gib 1.0 --max-read-seconds 600 --max-wal-growth-mib 256
 
-Then run the exporter against that scoped copy.
+Then run the exporter against that scoped copy. The scoped snapshot includes full `equity_universe`, the related prices/shares/classifications/events, classification history, type-3 candles and batch lineage, and both benchmark series. It intentionally excludes shareholder histories and unrelated operational tables.
 
 Dry-run:
 
@@ -95,6 +114,23 @@ Exact current group filter:
 
     python main.py --export-sector-index-data --sector-index-snapshot-db /safe/snapshots/market.sqlite --sector-index-output-dir output/sector_index_export/group-10 --sector-index-group-code 10
 
+
+### Produce a Claude-ready sample for one or more complete groups
+
+Use the read-only sample extractor on the scoped snapshot. Repeat `--sector-code` for two or three groups of different sizes. Prefer at least one group whose selected constituents include both TSE and IFB. The sample selection uses all observed classification-history rows for the requested group(s), not just the latest snapshot.
+
+```bash
+python tools/extract_sector_sample_v5.py \
+  --db /safe/snapshots/sector-index-source.sqlite \
+  --sector-code 27 \
+  --sector-code 28 \
+  --out /safe/snapshots/sector-index-groups-27-28.sqlite
+```
+
+By default, raw provider JSON payloads are blanked to `{}` while original source URLs, timestamps, structured fields and schema are retained. Add `--keep-raw-json` only when the recipient needs the raw payload and the file can be shared safely.
+
+The generated SQLite sample contains the selected eligible instruments, raw TSETMC prices, dated shares, all available classification observations, adjusted candles and batch lineage, corporate-action/price-adjustment/dividend-notice evidence, and the two official benchmark histories. Its `extract_info` table records the selected IDs, market mix, group register, table row counts and benchmark codes. The source snapshot is opened read-only and its bytes are checked by tests to remain unchanged.
+
 Manifest verification:
 
     python main.py --verify-sector-index-export --sector-index-output-dir output/sector_index_export/v1
@@ -104,10 +140,10 @@ An incremental invocation creates an immutable date-scoped delta bundle in a new
 ## Known limitations
 
 - This implementation has not inspected the live production server or verified active source/Sidecar paths.
-- The scoped snapshot utility is implemented and synthetically tested; it has not been run against Production.
+- The scoped snapshot utility and group sample extractor are implemented and synthetically tested; they have not been run against Production.
 - It has not run a full export against the production data.
-- It does not acquire missing price, share, classification, corporate-action or dividend records.
-- It does not create historical sector membership.
+- It does not acquire missing price, share, classification, corporate-action or dividend records; it only transfers persisted rows.
+- It exports recorded classification observations, but does not independently create or certify historical effective membership intervals.
 - It does not certify corporate action economics or cash dividends.
 - It does not publish or calculate sector indices.
 
