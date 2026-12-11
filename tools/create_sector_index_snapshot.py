@@ -33,6 +33,10 @@ ELIGIBLE_TABLES = (
     "instrument_adjusted_prices",
     "instrument_adjusted_price_batches",
     "instrument_adjusted_price_batch_state",
+    "instrument_investor_flow_daily",
+    "instrument_return_daily",
+    "instrument_relative_strength_daily",
+    "group_rotation_daily",
     "market_indices",
     "market_index_daily",
 )
@@ -284,7 +288,7 @@ def create_scoped_snapshot(
                 # The benchmark catalog/history has no ins_code key and is
                 # intentionally small. Retain it intact so the scoped index
                 # sample contains both official TSE and IFB benchmark series.
-                selected_ids = None if table in ("market_indices", "market_index_daily") else eligible_ids
+                selected_ids = None if table in ("market_indices", "market_index_daily", "group_rotation_daily") else eligible_ids
                 counts[table] = _copy_table(
                     read_conn, write_conn, table, selected_ids,
                     started=started, max_seconds=max_read_seconds,
