@@ -227,12 +227,12 @@ python -m pytest tests -q        # ۶۴ تست: ارزش روز، تغییر س�
 * تست: `python -m pytest tests -q` → ۹۳ تست.
 
 
-## Market analytics (schema v5)
+## Market analytics (schema v6)
 
 The optional BRSAPI provider adds adjusted daily candles, point-in-time industry classification snapshots, and daily individual/legal investor flows. These are separate from existing TSETMC/CODAL collectors:
 
 - BRSAPI `Symbol.php?l18=<symbol>`: current industry/sub-industry classification (`cs_id`, `cs`, `cs_sub_id`, `cs_sub`). The observation date is retained; it is **not** treated as a verified membership start date.
-- BRSAPI `Candlestick.php?type=3&l18=<symbol>`: adjusted daily candles; adjusted close powers the adjusted total-return series. CODAL DPS is not added again.
+- BRSAPI `Candlestick.php?type=3&l18=<symbol>`: adjusted daily candles; adjusted close is retained as a vendor type-3 total-return proxy. CODAL DPS is not added again. The exact included event types and provider back-adjustment policy are not independently verified.
 - BRSAPI `History.php?type=1&l18=<symbol>`: daily individual/legal buy/sell counts, share volumes and Rial values.
 - TSETMC `Index/GetIndexB2History/{indexCode}`: historical daily official benchmark levels. BRSAPI `Index.php?type=1|2|3` is stored as a latest-index snapshot, not used as the historical benchmark.
 
@@ -262,6 +262,8 @@ python main.py --download-equities --update
 
 The daily budget defaults to 950 requests as a safety margin. First-time history backfill continues across multiple days: successful endpoint coverage is checkpointed per instrument; adjusted candles and flows refresh every 10 days by default, and symbol master every 90 days. Fresh successful coverage is skipped even after today's request allowance is exhausted. TSETMC collection continues if BRSAPI is disabled or unavailable.
 
+As of schema v6, each successful type-3 download is captured as one versioned batch. The active candle history for an instrument/provider is replaced atomically from that response instead of row-wise merged with previous downloads. Batch metadata records retrieval time, date span, content hash and overlap revision counts. This prevents cross-download mixing in the active series; it does not prove that BRSAPI's response is a complete history or explain why the provider may have revised older values.
+
 ### Rebuild derived analytics
 
 ```bash
@@ -271,11 +273,57 @@ python main.py --rebuild-analytics --limit 50
 
 This command is local-only. It rebuilds raw-price return, adjusted total return, benchmark-relative strength based on the adjusted total-return series (21/63/126/252 sessions), cross-sectional RS ranks, and sector/subsector rotation. Group metrics include equal-weight and previous-session market-cap-weighted adjusted returns, investor flows, and advance/decline/flat counts. Latest-known group membership is carried forward only from its observation date until a newer observation; it is never backfilled into earlier sessions. If the date-specific eligible constituent denominator is not independently verified, group output remains marked partial.
 
-### New schema v5 datasets
+### New schema v6 datasets
 
 - `instrument_classification_history`, `instrument_adjusted_prices`, `instrument_investor_flow_daily`
 - `market_indices`, `market_index_daily`, `brsapi_index_snapshots`
+- `instrument_adjusted_price_batches`, `instrument_adjusted_price_batch_state`
 - `instrument_return_daily`, `instrument_relative_strength_daily`, `group_rotation_daily`
 - `brsapi_request_usage`
 
 The symbol workbook now also includes `adjusted_prices`, `investor_flow_history`, `benchmark_history`, `instrument_returns`, `classification_history`, and `relative_strength`.
+
+
+## Sector-index data provisioning (read-only)
+
+The branch `feature/sector-index-data-provisioning` contains a read-only handoff path for the Tloomberg sector-index project. It does not calculate or publish sector indices and does not merge to `main`.
+
+1. First, verify the live source database path, active WAL/SHM sidecars, server load and destination disk space. Use the read-only audit before creating a scoped snapshot:
+
+```bash
+python tools/sector_index_live_source_audit.py \
+  --database /verified/path/tsetmc_holdings.sqlite \
+  --output /safe/audit/sector-index-source.json \
+  --output-md /safe/audit/sector-index-source.md
+```
+
+2. Create a scoped, WAL-consistent snapshot (never copy only the SQLite main file while WAL is active):
+
+```bash
+python tools/create_sector_index_snapshot.py \
+  --source-db /verified/path/tsetmc_holdings.sqlite \
+  --destination-db /safe/snapshots/sector-index-source.sqlite \
+  --minimum-free-gib 1.0 --max-read-seconds 600 --max-wal-growth-mib 256
+```
+
+3. Create a selected-group sample. Repeat `--sector-code` for multiple groups; choose groups of different sizes and include one with both TSE and IFB constituents where available:
+
+```bash
+python tools/extract_sector_sample_v5.py \
+  --db /safe/snapshots/sector-index-source.sqlite \
+  --sector-code 27 --sector-code 28 \
+  --out /safe/snapshots/sector-index-groups-27-28.sqlite
+```
+
+4. Optionally export a deterministic CSV bundle for all selected instruments:
+
+```bash
+python main.py --export-sector-index-data \
+  --sector-index-snapshot-db /safe/snapshots/sector-index-source.sqlite \
+  --sector-index-output-dir /safe/exports/sector-index-v1 \
+  --sector-index-full-refresh
+python main.py --verify-sector-index-export \
+  --sector-index-output-dir /safe/exports/sector-index-v1
+```
+
+The export includes point-in-time classification observations, raw close/share evidence, BRSAPI type-3 adjusted candles with batch lineage, corporate-action and dividend-notice evidence, and both official index histories (TSE and IFB). These benchmark series are official **price indices**; no mixed-market composite benchmark is invented. Type-3 adjustment components and vendor back-adjustment behaviour remain unverified. The user/analyst must still decide the mixed-market benchmark policy, annual session count, gap/coverage thresholds, rebalance calendar, and the meaning of `p_yesterday`.
