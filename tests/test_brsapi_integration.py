@@ -175,7 +175,7 @@ def test_v0_database_migrates_to_v5_without_losing_preexisting_tables(tmp_path):
 
     upgraded=connect(path)
     try:
-        assert upgraded.execute("PRAGMA user_version").fetchone()[0] == 5
+        assert upgraded.execute("PRAGMA user_version").fetchone()[0] == 6
         assert upgraded.execute("SELECT symbol FROM companies").fetchone()[0] == "TEST"
         assert upgraded.execute("SELECT value FROM legacy_meta WHERE key='state'").fetchone()[0] == "preserve"
         tables={r[0] for r in upgraded.execute("SELECT name FROM sqlite_master WHERE type='table'")}
