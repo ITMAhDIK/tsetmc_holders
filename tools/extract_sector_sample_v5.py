@@ -35,6 +35,7 @@ INSTRUMENT_TABLES = (
     "instrument_investor_flow_daily",
     "instrument_return_daily",
     "instrument_relative_strength_daily",
+    "group_rotation_daily",
     "price_adjustment_observations",
     "corporate_actions",
     "dividend_notices",
@@ -69,6 +70,7 @@ def _create_and_copy(
     *,
     instrument_ids: list[str] | None = None,
     index_codes: tuple[str, ...] | None = None,
+    group_codes: tuple[str, ...] | None = None,
     keep_raw_json: bool = False,
     batch_size: int = 1000,
 ) -> int:
@@ -102,6 +104,13 @@ def _create_and_copy(
             raise ExtractError(f"benchmark-filtered table {table} has no index_code")
         filters.append("index_code IN (" + ",".join("?" for _ in index_codes) + ")")
         args.extend(index_codes)
+    if group_codes is not None:
+        if "group_code" not in columns:
+            raise ExtractError(f"group-filtered table {table} has no group_code")
+        if not group_codes:
+            return 0
+        filters.append("group_code IN (" + ",".join("?" for _ in group_codes) + ")")
+        args.extend(group_codes)
     where = " WHERE " + " AND ".join(filters) if filters else ""
     cursor = source.execute(
         f"SELECT {select_list} FROM {_quote(table)}{where}", args
@@ -239,9 +248,16 @@ def extract_sector_sample(
                 if not _table_exists(source, table):
                     skipped.append(table)
                     continue
-                counts[table] = _create_and_copy(
-                    source, target, table, instrument_ids=ids, keep_raw_json=keep_raw_json
-                )
+                if table == "group_rotation_daily":
+                    counts[table] = _create_and_copy(
+                        source, target, table,
+                        group_codes=tuple(sector_codes) if sector_codes else None,
+                        keep_raw_json=keep_raw_json,
+                    )
+                else:
+                    counts[table] = _create_and_copy(
+                        source, target, table, instrument_ids=ids, keep_raw_json=keep_raw_json
+                    )
             for table in BENCHMARK_TABLES:
                 if not _table_exists(source, table):
                     skipped.append(table)
