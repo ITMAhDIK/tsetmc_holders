@@ -100,6 +100,8 @@ def test_readonly_audit_reports_schema_coverage_and_reference_reconciliation(tmp
     assert report["universe"]["price_coverage_by_eligible_instrument"][0]["ins_code"] == "1234567890123456"
     assert report["universe"]["current_group_register"][0]["group_code"] == "10"
     assert report["universe"]["current_group_register"][0]["eligible_instrument_count"] == 1
+    assert report["universe"]["current_group_register"][0]["tse_instrument_count"] == 1
+    assert report["universe"]["current_group_register"][0]["ifb_instrument_count"] == 0
     assert report["universe"]["issued_share_history"]["raw_company_share_counts_by_basis"][0]["basis"] == "dated_instrument_history"
     assert report["universe"]["corporate_action_evidence"]["corporate_actions_by_source_and_verification"][0]["source"] == "Instrument/GetInstrumentShareChange"
     assert report["integrity_checks"]["integrity_check"] is None
