@@ -210,14 +210,14 @@ def extract_sector_sample(
         if _table_exists(source, "instrument_classification_history"):
             selected_groups = [
                 dict(row) for row in source.execute(
-                    f"""SELECT sector_code AS group_code,MAX(sector_name) AS group_name,
-                               COUNT(DISTINCT ins_code) AS instruments,
+                    f"""SELECT sector_code AS group_code,MAX(h.sector_name) AS group_name,
+                               COUNT(DISTINCT h.ins_code) AS instruments,
                                COUNT(DISTINCT CASE WHEN e.market IN ('TSE','IFB','IFB_BASE') THEN e.market END)
                                    AS market_count
                         FROM instrument_classification_history h
                         JOIN equity_universe e ON e.ins_code=h.ins_code
                         WHERE h.ins_code IN ({placeholders}) AND h.sector_code IS NOT NULL
-                        GROUP BY sector_code ORDER BY sector_code""", ids
+                        GROUP BY h.sector_code ORDER BY h.sector_code""", ids
                 )
             ]
 
