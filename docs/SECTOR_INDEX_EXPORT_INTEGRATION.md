@@ -12,7 +12,7 @@ A consistent scoped read still holds a reader snapshot while it runs. Before usi
 
 The export command then opens the supplied **scoped snapshot** using SQLite URI `mode=ro` and `PRAGMA query_only=ON`. It starts a read transaction on that compact snapshot and writes only the bundle output directory.
 
-## Contract v1.1 — schema v6 inputs
+## Contract v1.2 — schema v6 inputs
 
 The bundle uses deterministic gzip-compressed UTF-8 CSV, plus JSON quality reports. It uses the Python standard library only; Parquet is not required. CSV numeric values are emitted as text without application rounding. NULL is an empty field. Dates are Gregorian ISO YYYY-MM-DD; source Jalali dates remain in separate fields.
 
@@ -27,6 +27,10 @@ Bundle layout:
 - adjusted_price_batches/adjusted_price_batches.csv.gz (one row per captured type-3 response batch)
 - benchmark_catalog/benchmark_catalog.csv.gz (official TSE and IFB benchmark descriptors)
 - benchmarks/benchmarks_YYYYMM.csv.gz (official TSE/IFB daily price-index levels)
+- investor_flow/investor_flow_YYYYMM.csv.gz (persisted BRSAPI individual/legal daily flows)
+- instrument_returns/instrument_returns_YYYYMM.csv.gz (persisted daily price/total-return calculations with methodology version and quality)
+- instrument_relative_strength/instrument_relative_strength_YYYYMM.csv.gz (persisted instrument RS by benchmark and horizon)
+- group_rotation/group_rotation_YYYYMM.csv.gz (persisted sector/subsector rotation, coverage, cap/equal-weight return and breadth/flow fields)
 - unresolved_classification/unresolved_classification.csv.gz (exact eligible ordinary IDs without a current industry code)
 - prices/prices_YYYYMM.csv.gz
 - shares/shares_YYYYMM.csv.gz
@@ -71,6 +75,17 @@ An observed_asof row is suitable for an index input only as a last-known observe
 Starting with schema v6, every successful type-3 response replaces the active instrument/provider history atomically. This prevents the old row-wise upsert path from leaving dates from multiple responses mixed together. Previous batch metadata remains available. When a new response changes values on overlapping dates, `history_revision_detected=1` and the changed/compared row counts are exported. The batch record is evidence of one captured response, not proof that the provider returned a complete all-time history.
 
 **Adjustment semantics remain unverified.** The provider documentation describes type 3 as an adjusted-close total-return proxy and says CODAL DPS is not added again, but this repository has not independently verified whether the adjustment includes cash dividends, capital increases, bonus shares, all action types, nor whether each download re-back-adjusts the entire historical series. The export labels these points `vendor_type3_components_unverified` and `single_response_snapshot_history_completeness_unverified`; it must not be represented to Claude as independently confirmed vendor semantics. The batch overlap comparison can detect observed revisions between our successive downloads, but cannot establish why the vendor changed the values.
+
+### Existing computed analytics and investor flows
+
+The scoped snapshot and CSV bundle also carry the already-persisted analytics tables from the BRSAPI/market-analytics pipeline:
+
+- `investor_flow`: individual/legal daily buy/sell counts, volume, values and net flow values from the BRSAPI history endpoint.
+- `instrument_returns`: daily price return, price-return index, total return, total-return index, source close/adjusted close, methodology version and quality notes.
+- `instrument_relative_strength`: instrument and benchmark compounded returns, relative-strength value/rank, benchmark ID/type, horizon, return basis and methodology version.
+- `group_rotation`: sector/subsector relative strength, rank movement, expected/observed constituent counts, coverage ratio, group total/cap-weighted returns, individual/legal flow and advance/decline/flat breadth fields.
+
+These are exported as stored, derived results. This pipeline does not recalculate them or upgrade a `partial` quality status to complete. Retain methodology versions, benchmark IDs, return basis and quality labels when using them. A downstream index builder can inspect and compare these series with its own calculations; it should not treat their existence as proof that the relevant methodology gate has passed.
 
 ### Official market benchmarks
 
@@ -140,7 +155,7 @@ An incremental invocation creates an immutable date-scoped delta bundle in a new
 ## Known limitations
 
 - This implementation has not inspected the live production server or verified active source/Sidecar paths.
-- The scoped snapshot utility and group sample extractor are implemented and synthetically tested; they have not been run against Production.
+- The scoped snapshot utility and group sample extractor retain raw inputs plus persisted return, relative-strength, rotation and flow outputs. They are implemented and synthetically tested; they have not been run against Production.
 - It has not run a full export against the production data.
 - It does not acquire missing price, share, classification, corporate-action or dividend records; it only transfers persisted rows.
 - It exports recorded classification observations, but does not independently create or certify historical effective membership intervals.
