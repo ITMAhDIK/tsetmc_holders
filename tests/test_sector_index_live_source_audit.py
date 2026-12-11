@@ -32,6 +32,21 @@ def _source(path: Path) -> None:
         c_so_sec_val TEXT, l_so_sec_val TEXT, source_endpoint TEXT,
         source_url TEXT, retrieved_at TEXT
     );
+    CREATE TABLE instrument_return_daily (
+        ins_code TEXT,date TEXT,methodology_version TEXT,total_return NUMERIC,
+        quality_status TEXT,calculated_at TEXT
+    );
+    CREATE TABLE instrument_relative_strength_daily (
+        ins_code TEXT,date TEXT,benchmark_id TEXT,benchmark_type TEXT,horizon_sessions INTEGER,
+        methodology_version TEXT,relative_strength NUMERIC,quality_status TEXT
+    );
+    CREATE TABLE group_rotation_daily (
+        group_level TEXT,group_code TEXT,date TEXT,horizon_sessions INTEGER,
+        benchmark_id TEXT,methodology_version TEXT,rank INTEGER,quality_status TEXT
+    );
+    CREATE TABLE market_index_daily (
+        index_code TEXT,date TEXT,index_close NUMERIC,provider TEXT,source_url TEXT,quality_status TEXT
+    );
     CREATE TABLE corporate_actions (
         ins_code TEXT NOT NULL, date TEXT NOT NULL, event_date TEXT,
         effective_date TEXT, action_type TEXT NOT NULL, source_endpoint TEXT NOT NULL,
@@ -62,6 +77,14 @@ def _source(path: Path) -> None:
     con.execute("INSERT INTO corporate_actions VALUES (?,?,?,?,?,?,?,?,?,?,?)",
                 ("1234567890123456","2026-12-01","2026-12-02",None,"capital_increase",
                  "Instrument/GetInstrumentShareChange",1000,1100,1.1,"https://source/action","source_feed"))
+    con.execute("INSERT INTO instrument_return_daily VALUES (?,?,?,?,?,?)",
+                ("1234567890123456","2026-12-01","tr-v1",0.05,"observed","2026-12-01T00:00:00Z"))
+    con.execute("INSERT INTO instrument_relative_strength_daily VALUES (?,?,?,?,?,?,?,?)",
+                ("1234567890123456","2026-12-01","32097828799138957","official_price_index",21,"rs-v1",0.02,"partial"))
+    con.execute("INSERT INTO group_rotation_daily VALUES (?,?,?,?,?,?,?,?)",
+                ("sector","10","2026-12-01",21,"32097828799138957","rotation-v1",1,"partial"))
+    con.execute("INSERT INTO market_index_daily VALUES (?,?,?,?,?,?)",
+                ("32097828799138957","2026-12-01",1000,"tsetmc","https://source/index","observed"))
     con.execute("INSERT INTO source_observations (ins_code,endpoint,source_url,row_date,id_scheme,source_id,shares,percent) VALUES (?,?,?,?,?,?,?,?)",
                 ("1234567890123456","holders","https://source/holders","2026-12-01","holder_id",1,100,1.0))
     con.commit()
@@ -92,6 +115,11 @@ def test_readonly_audit_reports_schema_coverage_and_reference_reconciliation(tmp
     assert report["tables"]["trading_days"]["distinct_instrument_count"]==1
     assert report["tables"]["trading_days"]["first_date"]=="2026-12-01"
     assert report["tables"]["trading_days"]["last_date"]=="2026-12-01"
+    assert report["tables"]["instrument_return_daily"]["row_count"] == 1
+    assert report["tables"]["instrument_relative_strength_daily"]["row_count"] == 1
+    assert report["tables"]["group_rotation_daily"]["row_count"] == 1
+    assert report["tables"]["group_rotation_daily"]["invalid_ins_code_count"] is None
+    assert report["tables"]["market_index_daily"]["invalid_ins_code_count"] is None
     assert report["tables"]["company_share_counts"]["logical_key_index_covered"] is True
     assert report["tables"]["corporate_actions"]["first_date"]=="2026-12-02"
     assert report["tables"]["corporate_actions"]["logical_key_index_covered"] is True
