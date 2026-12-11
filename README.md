@@ -288,6 +288,13 @@ The symbol workbook now also includes `adjusted_prices`, `investor_flow_history`
 
 The branch `feature/sector-index-data-provisioning` contains a read-only handoff path for the Tloomberg sector-index project. It does not calculate or publish sector indices and does not merge to `main`.
 
+Before creating the snapshot, ensure the source database has completed the required TSETMC/BRSAPI backfill. BRSAPI adjusted candles and investor flows require `BRSAPI_API_KEY`. The pipeline stores per-instrument returns/RS and group rotation as derived tables; to refresh those stored outputs explicitly, run the local-only rebuild after collection (this writes derived rows to the operational database):
+
+```bash
+python main.py --rebuild-analytics
+```
+
+
 1. First, verify the live source database path, active WAL/SHM sidecars, server load and destination disk space. Use the read-only audit before creating a scoped snapshot:
 
 ```bash
