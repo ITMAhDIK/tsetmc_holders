@@ -89,7 +89,7 @@ def test_classification_history_is_insert_only_and_never_invents_effective_dates
     repo.conn.close()
 
 
-def test_schema_v5_upgrade_keeps_existing_v3_data(tmp_path):
+def test_schema_v6_upgrade_keeps_existing_v3_data(tmp_path):
     from database.sqlite import connect
     path=tmp_path/"v3.sqlite"
     conn=connect(path)
@@ -99,7 +99,7 @@ def test_schema_v5_upgrade_keeps_existing_v3_data(tmp_path):
     conn.close()
     upgraded=connect(path)
     try:
-        assert upgraded.execute("PRAGMA user_version").fetchone()[0]==5
+        assert upgraded.execute("PRAGMA user_version").fetchone()[0]==6
         assert upgraded.execute("SELECT symbol FROM companies WHERE ins_code=?",
                                 ("12345678901234567",)).fetchone()[0]=="TEST"
         tables={r[0] for r in upgraded.execute("SELECT name FROM sqlite_master WHERE type='table'")}
