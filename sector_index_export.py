@@ -276,7 +276,7 @@ def export_bundle(snapshot_db,output_dir,*,start_date=None,end_date=None,group_c
                 ]
                 membership_q=("SELECT "+",".join(history_select)+
                     " FROM instrument_classification_history ih WHERE ih.ins_code IN ("+
-                    _ph(ids)+") ORDER BY ih.ins_code,ih.observed_at")
+                    _ph(ids)+") ORDER BY ih.observed_at,ih.ins_code")
                 files+=_write_dataset(stage,"membership_history",MEMBERSHIP_COLUMNS,
                                        conn.execute(membership_q,ids),True,2)
             else:
