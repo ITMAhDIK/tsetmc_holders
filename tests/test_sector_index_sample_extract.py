@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import importlib.util
+import json
 import sqlite3
 from pathlib import Path
 
@@ -191,6 +192,6 @@ def test_extract_refuses_to_overwrite_and_requires_selector(tmp_path):
     output.write_bytes(b"preserve")
     with pytest.raises(FileExistsError):
         extract_tool.extract_sector_sample(source, output, sector_codes=["27"])
-    with pytest.raises(ExtractError, match="supply at least one"):
+    with pytest.raises(extract_tool.ExtractError, match="supply at least one"):
         extract_tool.extract_sector_sample(source, tmp_path / "none.sqlite")
     assert output.read_bytes() == b"preserve"
