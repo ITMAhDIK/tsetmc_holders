@@ -268,7 +268,7 @@ def test_export_is_read_only_and_preserves_source_evidence(tmp_path):
     assert len(classification) == 1
     assert classification[0]["sector_code"] == "10"
 
-    membership = read_gzip_csv(output / "membership_history" / "membership_history.csv.gz")
+    membership = read_gzip_csv(next((output / "membership_history").glob("*.csv.gz")))
     assert len(membership) == 1
     assert membership[0]["membership_basis"] == "first_observed"
     assert membership[0]["observed_date"] == "2026-12-01"
