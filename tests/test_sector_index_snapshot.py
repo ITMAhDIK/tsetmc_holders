@@ -38,6 +38,19 @@ def source_db(path: Path):
     CREATE TABLE data_gaps (
         id INTEGER PRIMARY KEY, ins_code TEXT, data_available INTEGER, reason TEXT
     );
+    CREATE TABLE instrument_investor_flow_daily (
+        ins_code TEXT, date TEXT, provider TEXT, net_individual_flow_value NUMERIC
+    );
+    CREATE TABLE instrument_return_daily (
+        ins_code TEXT, date TEXT, methodology_version TEXT, total_return NUMERIC
+    );
+    CREATE TABLE instrument_relative_strength_daily (
+        ins_code TEXT, date TEXT, benchmark_id TEXT, horizon_sessions INTEGER,
+        methodology_version TEXT, relative_strength NUMERIC
+    );
+    CREATE TABLE group_rotation_daily (
+        group_level TEXT, group_code TEXT, date TEXT, rank INTEGER, quality_status TEXT
+    );
     """)
     conn.executemany(
         "INSERT INTO companies VALUES (?,?,?,?)",
@@ -62,6 +75,14 @@ def source_db(path: Path):
         ("1234567890123456","2026-12-01",1000,None,None,"dated_instrument_history",1,None,"TSETMC","url","now",None),
     )
     conn.execute("INSERT INTO data_gaps VALUES (?,?,?,?)",(1,"1234567890123456",0,"gap"))
+    conn.execute("INSERT INTO instrument_investor_flow_daily VALUES (?,?,?,?)",
+                 ("1234567890123456","2026-12-01","brsapi",1000))
+    conn.execute("INSERT INTO instrument_return_daily VALUES (?,?,?,?)",
+                 ("1234567890123456","2026-12-01","tr-v1",0.05))
+    conn.execute("INSERT INTO instrument_relative_strength_daily VALUES (?,?,?,?,?,?)",
+                 ("1234567890123456","2026-12-01","32097828799138957",21,"rs-v1",0.02))
+    conn.execute("INSERT INTO group_rotation_daily VALUES (?,?,?,?,?)",
+                 ("sector","10","2026-12-01",1,"partial"))
     conn.commit()
     return conn
 
@@ -87,11 +108,18 @@ def test_scoped_snapshot_copies_only_required_universe_rows_and_keeps_source_rea
     assert report["eligible_ordinary_equity_count"]==1
     assert report["copied_rows_by_table"]["trading_days"]==1
     assert report["copied_rows_by_table"]["company_share_counts"]==1
+    assert report["copied_rows_by_table"]["instrument_investor_flow_daily"]==1
+    assert report["copied_rows_by_table"]["instrument_return_daily"]==1
+    assert report["copied_rows_by_table"]["instrument_relative_strength_daily"]==1
+    assert report["copied_rows_by_table"]["group_rotation_daily"]==1
     assert report["copied_rows_by_table"]["companies"]==2
     assert destination.stat().st_size < 256 * 1024
     with sqlite3.connect(destination) as conn:
         assert conn.execute("PRAGMA integrity_check").fetchone()[0]=="ok"
         assert conn.execute("SELECT COUNT(*) FROM trading_days").fetchone()[0]==1
+        assert conn.execute("SELECT COUNT(*) FROM instrument_return_daily").fetchone()[0]==1
+        assert conn.execute("SELECT COUNT(*) FROM instrument_relative_strength_daily").fetchone()[0]==1
+        assert conn.execute("SELECT COUNT(*) FROM group_rotation_daily").fetchone()[0]==1
         assert conn.execute("SELECT COUNT(*) FROM equity_universe").fetchone()[0]==2
         assert conn.execute("SELECT COUNT(*) FROM companies").fetchone()[0]==2
         assert conn.execute("PRAGMA journal_mode").fetchone()[0]=="delete"
