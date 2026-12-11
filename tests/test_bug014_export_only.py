@@ -210,7 +210,7 @@ def test_writable_connect_still_migrates_v1(tmp_path):
     db = _v1_db(tmp_path)
     conn = connect(db)
     try:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 6
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 6  # latest additive schema includes v6 analytics lineage
         tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         assert "company_share_counts" in tables
     finally:
