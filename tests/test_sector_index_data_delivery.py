@@ -123,8 +123,8 @@ def test_group_inventory_and_sample_extraction_include_history_type3_and_both_be
             (ins, sector, "فلزات اساسی" if sector == "27" else "بانک‌ها")
         )
         repo.upsert_adjusted_prices(ins, [
-            {"date": "2026-01-02", "close": "1000", "raw": {"type": 3}},
-            {"date": "2026-01-03", "close": "1010", "raw": {"type": 3}},
+            {"date": "2026-01-02", "close": Decimal("1000"), "raw": {"type": 3}},
+            {"date": "2026-01-03", "close": Decimal("1010"), "raw": {"type": 3}},
         ], "fixture://type3")
     for code, market, name in (
         ("32097828799138957", "TSE", "TSE headline"),
