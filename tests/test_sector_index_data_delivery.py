@@ -4,9 +4,10 @@ import hashlib
 import importlib.util
 import json
 import sqlite3
+from decimal import Decimal
 from pathlib import Path
 
-from database.migrations import V5_TABLES, migrate
+from database.migrations import migrate
 from database.repository import Repository
 from database.sqlite import connect
 
@@ -62,12 +63,12 @@ def test_adjusted_price_refresh_replaces_entire_series_atomically_and_records_ba
     conn = connect(tmp_path / "snapshots.sqlite")
     repo = Repository(conn)
     first = [
-        {"date": "2026-01-01", "close": "1000", "raw": {"c": 1000}},
-        {"date": "2026-01-02", "close": "1010", "raw": {"c": 1010}},
+        {"date": "2026-01-01", "close": Decimal("1000"), "raw": {"c": 1000}},
+        {"date": "2026-01-02", "close": Decimal("1010"), "raw": {"c": 1010}},
     ]
     second = [
-        {"date": "2026-01-02", "close": "2010", "raw": {"c": 2010}},
-        {"date": "2026-01-03", "close": "2020", "raw": {"c": 2020}},
+        {"date": "2026-01-02", "close": Decimal("2010"), "raw": {"c": 2010}},
+        {"date": "2026-01-03", "close": Decimal("2020"), "raw": {"c": 2020}},
     ]
     assert repo.upsert_adjusted_prices("1", first, "fixture://first") == 2
     old_rows = repo.get_adjusted_prices("1")
@@ -131,9 +132,9 @@ def test_group_inventory_and_sample_extraction_include_history_type3_and_both_be
     ):
         repo.upsert_market_index(code, market, name)
         repo.upsert_market_index_history(code, [
-            {"date": "2026-01-02", "index_close": "100000", "index_low": None,
+            {"date": "2026-01-02", "index_close": Decimal("100000"), "index_low": None,
              "index_high": None, "raw": {"source": "fixture"}},
-            {"date": "2026-01-03", "index_close": "101000", "index_low": None,
+            {"date": "2026-01-03", "index_close": Decimal("101000"), "index_low": None,
              "index_high": None, "raw": {"source": "fixture"}},
         ], "fixture://benchmark")
     conn.commit()
