@@ -12,7 +12,7 @@ import datetime as dt
 import sqlite3
 from pathlib import Path
 
-TARGET_VERSION = 5
+TARGET_VERSION = 6
 
 V2_TABLES = """
 CREATE TABLE IF NOT EXISTS source_observations (
@@ -229,6 +229,7 @@ def migrate(conn: sqlite3.Connection, path: str | Path, existing_db: bool,
                 if name not in have:
                     conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}")
         conn.executescript(V5_TABLES)
+        conn.executescript(V6_TABLES)
         conn.execute(f"PRAGMA user_version={TARGET_VERSION}")
     return report
 
@@ -324,7 +325,46 @@ CREATE TABLE IF NOT EXISTS market_index_daily (
  retrieved_at TEXT NOT NULL, quality_status TEXT NOT NULL DEFAULT 'observed',
  PRIMARY KEY(index_code,date,provider)
 );
+
 CREATE INDEX IF NOT EXISTS idx_market_index_daily_date ON market_index_daily(date,index_code);
+"""
+
+V6_TABLES = """
+-- Each successful type=3 response is recorded as a distinct source snapshot.
+-- The legacy instrument_adjusted_prices table remains the active read model,
+-- but it is replaced atomically from one response rather than row-wise merged.
+CREATE TABLE IF NOT EXISTS instrument_adjusted_price_batches (
+ batch_id TEXT PRIMARY KEY,
+ ins_code TEXT NOT NULL,
+ provider TEXT NOT NULL,
+ source_endpoint TEXT NOT NULL,
+ source_url TEXT NOT NULL,
+ retrieved_at TEXT NOT NULL,
+ first_date TEXT,
+ last_date TEXT,
+ row_count INTEGER NOT NULL,
+ content_sha256 TEXT NOT NULL,
+ previous_batch_id TEXT,
+ overlap_compared_rows INTEGER NOT NULL DEFAULT 0,
+ overlap_changed_rows INTEGER NOT NULL DEFAULT 0,
+ history_revision_detected INTEGER NOT NULL DEFAULT 0,
+ semantics_status TEXT NOT NULL DEFAULT 'vendor_type3_components_unverified',
+ snapshot_status TEXT NOT NULL DEFAULT 'single_response_snapshot'
+);
+CREATE INDEX IF NOT EXISTS idx_adjusted_price_batches_instrument
+ ON instrument_adjusted_price_batches(ins_code,provider,retrieved_at);
+CREATE TABLE IF NOT EXISTS instrument_adjusted_price_batch_state (
+ ins_code TEXT NOT NULL,
+ provider TEXT NOT NULL,
+ active_batch_id TEXT NOT NULL,
+ updated_at TEXT NOT NULL,
+ PRIMARY KEY(ins_code,provider),
+ FOREIGN KEY(active_batch_id) REFERENCES instrument_adjusted_price_batches(batch_id)
+);
+CREATE INDEX IF NOT EXISTS idx_adjusted_price_batch_state_active
+ ON instrument_adjusted_price_batch_state(active_batch_id);
+"""
+
 
 CREATE TABLE IF NOT EXISTS brsapi_index_snapshots (
  index_type INTEGER NOT NULL, index_name TEXT NOT NULL, observed_at TEXT NOT NULL,
