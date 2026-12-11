@@ -373,6 +373,11 @@ def test_export_is_read_only_and_preserves_source_evidence(tmp_path):
     assert dividend["ex_date"] == ""
     assert dividend["verification_status"] == "notice_discovered"
 
+    recon = json.loads((output / "quality" / "reconciliation.json").read_text(encoding="utf-8"))
+    assert recon["benchmark_catalog_audit"]["status"] == "catalog_metadata_present_market_matches"
+    assert recon["benchmark_catalog_audit"]["missing_catalog_codes"] == []
+    assert recon["benchmark_catalog_audit"]["identity_and_return_methodology_status"] == "not_independently_verified_by_exporter"
+
     manifest = json.loads((output / "manifest.json").read_text(encoding="utf-8"))
     assert manifest["eligible_ordinary_equity_count"] == 1
     assert manifest["instrument_count"] == 2
