@@ -1,0 +1,29 @@
+name: Sector index export integration
+
+on:
+  push:
+    branches:
+      - feature/sector-index-data-provisioning
+  pull_request:
+    branches:
+      - feature/sector-index-data-provisioning
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - run: python -m pip install --upgrade pip
+      - run: pip install -r requirements.txt
+      - name: Focused sector-index snapshot and export tests
+        run: python -m pytest tests/test_sector_index_snapshot.py tests/test_sector_index_export.py -q
+      - name: Full project tests
+        run: python -m pytest tests -q

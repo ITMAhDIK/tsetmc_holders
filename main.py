@@ -96,6 +96,18 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--no-update", dest="update", action="store_false",
                    help="skip completed symbols entirely (the pre-2026-12-01 behaviour)")
     p.add_argument("--export-only", action="store_true", help="no network: export from the local database")
+    p.add_argument("--sector-index-snapshot-db", default=None,
+                   help="pre-created WAL-consistent SQLite snapshot for sector-index export; never the live DB")
+    p.add_argument("--sector-index-output-dir", default="output/sector_index_export/v1",
+                   help="sector-index export bundle output directory")
+    p.add_argument("--sector-index-from-date", default=None, help="optional Gregorian YYYY-MM-DD lower bound")
+    p.add_argument("--sector-index-to-date", default=None, help="optional Gregorian YYYY-MM-DD upper bound")
+    p.add_argument("--sector-index-group-code", action="append", default=[], help="exact sector code; repeatable")
+    p.add_argument("--sector-index-ins-code", action="append", default=[], help="exact instrument ins_code; repeatable")
+    p.add_argument("--sector-index-incremental", action="store_true", help="write immutable date-scoped delta bundle")
+    p.add_argument("--sector-index-full-refresh", action="store_true", help="allow atomic replacement of existing output")
+    p.add_argument("--sector-index-dry-run", action="store_true", help="validate source and report export plan only")
+    p.add_argument("--verify-sector-index-export", action="store_true", help="verify bundle manifest and checksums")
     p.add_argument("--rebuild-analytics", action="store_true", help="rebuild per-instrument price return analytics from stored data; no network")
     # Stage 47: History-only recovery.  Retries exactly the eligible
     # GetInstrumentHistory dates (see collectors/total_shares.py) for
@@ -210,6 +222,38 @@ def finalize_analytics(repo, log):
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+
+    # Sector-index export is a standalone, read-only workflow. It never opens
+    # the live DB, runs migrations, starts collectors, or touches TSETMC.
+    if args.verify_sector_index_export:
+        from sector_index_export import verify_bundle
+        import json
+        try:
+            result = verify_bundle(args.sector_index_output_dir)
+        except Exception as exc:
+            print(f"sector-index export verification failed: {exc}", file=sys.stderr)
+            return 1
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return 0
+
+    if args.export_sector_index_data:
+        from sector_index_export import export_bundle
+        import json
+        if not args.sector_index_snapshot_db:
+            print("error: --export-sector-index-data requires --sector-index-snapshot-db; live DB access is not implicit", file=sys.stderr)
+            return 2
+        try:
+            result = export_bundle(args.sector_index_snapshot_db, args.sector_index_output_dir,
+                start_date=args.sector_index_from_date, end_date=args.sector_index_to_date,
+                group_codes=args.sector_index_group_code, instrument_ids=args.sector_index_ins_code,
+                incremental=args.sector_index_incremental, full_refresh=args.sector_index_full_refresh,
+                dry_run=args.sector_index_dry_run)
+        except Exception as exc:
+            print(f"sector-index export failed: {exc}", file=sys.stderr)
+            return 1
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return 0
+
     cfg = make_config(args)
     import logging
 
