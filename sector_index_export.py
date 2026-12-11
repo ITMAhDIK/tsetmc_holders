@@ -700,7 +700,7 @@ def export_bundle(snapshot_db,output_dir,*,start_date=None,end_date=None,group_c
                 "shares_basis":"dated_instrument_history is observed; bracketed samples and unavailable remain distinct",
                 "classification_basis":"point-in-time observations exported separately; only explicit source_effective_date/backfilled_verified intervals are verified membership periods",
                 "adjusted_price_basis":"BRSAPI Candlestick type=3 adjusted close proxy; component semantics are not independently verified; batch lineage and overlap revisions are exported",
-                "benchmark_basis":"official TSETMC index-level series; price-versus-total-return methodology is not independently verified by this export",
+                "benchmark_basis":"configured TSETMC index-level code pair from the existing analytics mapping; names/market identity must be confirmed by matching market_indices catalog metadata",
                 "mixed_market_benchmark_policy":"unresolved by design; export both market benchmarks and do not synthesize a mixed benchmark",
                 "relative_strength_comparability_warning":"persisted RS uses raw stock-price returns versus changes in official index levels; whether this is methodologically comparable depends on each index official methodology and remains unverified",
                 "corporate_action_policy":"raw evidence only",
