@@ -96,6 +96,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--no-update", dest="update", action="store_false",
                    help="skip completed symbols entirely (the pre-2026-12-01 behaviour)")
     p.add_argument("--export-only", action="store_true", help="no network: export from the local database")
+    p.add_argument("--export-sector-index-data", action="store_true",
+                   help="export sector-index source datasets from an explicitly prepared read-only SQLite snapshot")
     p.add_argument("--sector-index-snapshot-db", default=None,
                    help="pre-created WAL-consistent SQLite snapshot for sector-index export; never the live DB")
     p.add_argument("--sector-index-output-dir", default="output/sector_index_export/v1",
