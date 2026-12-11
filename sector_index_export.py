@@ -700,9 +700,9 @@ def export_bundle(snapshot_db,output_dir,*,start_date=None,end_date=None,group_c
                 "shares_basis":"dated_instrument_history is observed; bracketed samples and unavailable remain distinct",
                 "classification_basis":"point-in-time observations exported separately; only explicit source_effective_date/backfilled_verified intervals are verified membership periods",
                 "adjusted_price_basis":"BRSAPI Candlestick type=3 adjusted close proxy; component semantics are not independently verified; batch lineage and overlap revisions are exported",
-                "benchmark_basis":"official TSETMC price-index levels; both TSE and IFB series are included",
+                "benchmark_basis":"official TSETMC index-level series; price-versus-total-return methodology is not independently verified by this export",
                 "mixed_market_benchmark_policy":"unresolved by design; export both market benchmarks and do not synthesize a mixed benchmark",
-                "relative_strength_comparability_warning":"type-3 adjusted-close total-return proxy versus official price-index benchmark is not a like-for-like return basis",
+                "relative_strength_comparability_warning":"persisted RS uses raw stock-price returns versus changes in official index levels; whether this is methodologically comparable depends on each index official methodology and remains unverified",
                 "corporate_action_policy":"raw evidence only",
                 "dividend_policy":"notice discovery only; no Ex-date or verified dividend inferred"},
                 "instrument_count":len(instrument_rows),"eligible_ordinary_equity_count":eligible,
@@ -719,7 +719,7 @@ def export_bundle(snapshot_db,output_dir,*,start_date=None,end_date=None,group_c
                 "currency":"not independently verified by the source database; do not infer currency from this export",
                 "unit_verification_status":"unverified",
                 "reproducibility":"Set SOURCE_DATE_EPOCH to a fixed Unix timestamp for a byte-reproducible manifest; partition data files use fixed gzip timestamps.",
-                "known_non_equivalences":["classification observations are not verified legal effective dates unless explicitly sourced","bracketed_equal_samples is not an observed share count","BRSAPI type-3 component semantics and history completeness are not independently verified","official TSETMC benchmark series are price indices, not total-return indices","dividend_notices are not verified dividend events","corporate_actions and price adjustments are not automatically verified events"]}
+                "known_non_equivalences":["classification observations are not verified legal effective dates unless explicitly sourced","bracketed_equal_samples is not an observed share count","BRSAPI type-3 component semantics and history completeness are not independently verified","official TSETMC benchmark index dividend/corporate-action treatment is not independently verified","dividend_notices are not verified dividend events","corporate_actions and price adjustments are not automatically verified events"]}
             mp=stage/"manifest.json"; mp.write_text(json.dumps(manifest,ensure_ascii=False,indent=2)+"\n",encoding="utf-8")
             sums=[(item["sha256"],item["path"]) for item in files]+[(_sha(mp),"manifest.json")]
             (stage/"checksums.sha256").write_text("".join(f"{h}  {p}\n" for h,p in sorted(sums,key=lambda x:x[1])),encoding="ascii")
