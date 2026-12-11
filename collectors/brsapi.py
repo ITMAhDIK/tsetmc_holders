@@ -39,7 +39,13 @@ def collect_brsapi_instrument(client: BrsApiClient | None, repo: Repository, com
     )
     for key, path, params, refresh_days in requests:
         endpoint = "brsapi_" + key
-        if _coverage_is_fresh(repo, ins, endpoint, refresh_days):
+        fresh = _coverage_is_fresh(repo, ins, endpoint, refresh_days)
+        # Old schema-v5 rows may have been accumulated by row-wise upserts
+        # without a download identity. Do not trust that mixed legacy series
+        # as a complete snapshot: force one clean type-3 response after v6.
+        if key == "adjusted_prices" and not repo.get_active_adjusted_price_batch(ins):
+            fresh = False
+        if fresh:
             if key == "symbol":
                 summary["symbol"] = 1
             elif key == "adjusted_prices":
@@ -88,11 +94,23 @@ def collect_brsapi_instrument(client: BrsApiClient | None, repo: Repository, com
 
             elif key == "adjusted_prices":
                 rows = parser.adjusted_candles(response.data)
-                count = repo.upsert_adjusted_prices(ins, rows, response.safe_url)
+                batch = repo.replace_adjusted_price_snapshot(ins, rows, response.safe_url)
+                count = int(batch["row_count"])
                 summary["adjusted_prices"] = count
+                summary["adjusted_price_batch_id"] = batch.get("batch_id")
+                summary["adjusted_price_history_revision_detected"] = batch.get("history_revision_detected", False)
                 status = "ok" if count else "empty"
-                repo.set_coverage(ins, endpoint, "all", status, count,
-                                  "type=3 adjusted daily candles; no CODAL dividend is added to this series")
+                detail = (
+                    "type=3 vendor-adjusted response stored as one atomic active snapshot; "
+                    "component semantics (cash dividends/capital actions) and full-history completeness "
+                    "are not independently verified; CODAL DPS is not added again"
+                )
+                if batch.get("batch_id"):
+                    detail += (
+                        f"; batch={batch['batch_id']}; overlap_changed="
+                        f"{batch['overlap_changed_rows']}/{batch['overlap_compared_rows']}"
+                    )
+                repo.set_coverage(ins, endpoint, "all", status, count, detail[:300])
 
             elif key == "investor_flows":
                 rows = parser.investor_flows(response.data)
