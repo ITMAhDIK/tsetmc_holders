@@ -6,7 +6,8 @@ from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Iterable, Sequence
 
-CONTRACT_VERSION = "1.0"
+CONTRACT_VERSION = "1.1"
+BENCHMARK_CODES = ("32097828799138957", "43685683301327984")
 ELIGIBLE_MARKETS = ("TSE", "IFB", "IFB_BASE")
 
 INSTRUMENT_COLUMNS = ["ins_code","symbol","company_name","isin","market","flow","board_code","board_title","instrument_type","eligibility_decision","eligibility_reason","is_eligible_ordinary_equity","sector_code","sector_name","subsector_code","subsector_name","classification_source","classification_source_url","classification_retrieved_at","classification_raw_json"]
@@ -14,6 +15,11 @@ PRICE_COLUMNS = ["ins_code","symbol","isin","date_gregorian","date_jalali","p_cl
 SHARE_COLUMNS = ["ins_code","symbol","isin","date_gregorian","total_shares","previous_total_shares","total_shares_change","effective_date","availability_status","observation_basis","data_available","source","source_url","retrieved_at","note"]
 SHARES_ASOF_COLUMNS = ["ins_code","price_date","total_shares","observation_date","age_trading_sessions","observation_basis","availability_status","data_available","source_url","retrieved_at"]
 CLASSIFICATION_COLUMNS = ["ins_code","sector_code","sector_name","subsector_code","subsector_name","source_endpoint","source_url","retrieved_at","raw_json"]
+MEMBERSHIP_COLUMNS = ["ins_code","observed_at","observed_date","effective_from","effective_to","sector_code","sector_name","subsector_code","subsector_name","membership_basis","quality_status","provider","source_endpoint","source_url","raw_json"]
+ADJUSTED_PRICE_COLUMNS = ["ins_code","symbol","date_gregorian","open","high","low","adjusted_close","volume","provider","source_endpoint","source_url","retrieved_at","batch_id","active_batch_id","batch_first_date","batch_last_date","batch_row_count","batch_content_sha256","previous_batch_id","overlap_compared_rows","overlap_changed_rows","history_revision_detected","semantics_status","snapshot_status"]
+ADJUSTED_BATCH_COLUMNS = ["batch_id","ins_code","symbol","provider","source_endpoint","source_url","retrieved_at","first_date","last_date","row_count","content_sha256","previous_batch_id","overlap_compared_rows","overlap_changed_rows","history_revision_detected","semantics_status","snapshot_status","is_active"]
+BENCHMARK_META_COLUMNS = ["index_code","market","index_name","index_kind","provider","active","source_url","retrieved_at"]
+BENCHMARK_COLUMNS = ["index_code","date_gregorian","index_close","index_low","index_high","provider","source_endpoint","source_url","retrieved_at","quality_status"]
 UNRESOLVED_COLUMNS = ["ins_code","symbol","company_name","isin","market","instrument_type","eligibility_reason","classification_status"]
 ACTION_COLUMNS = ["ins_code","symbol","date_gregorian","event_date","effective_date","raw_event_type","old_total_shares","new_total_shares","share_change_amount","reported_ratio","source_category","source_endpoint","source_url","verification_status","detail","notes","retrieved_at"]
 ADJUSTMENT_COLUMNS = ["ins_code","symbol","date_gregorian","p_closing_adjusted","p_closing_not_adjusted","corporate_type_code","source_url","raw_json","retrieved_at","verification_status"]
@@ -23,7 +29,10 @@ COVERAGE_COLUMNS = ["ins_code","endpoint","request_key","status","rows","detail"
 KEYS = {
  "universe": ("ins_code",), "prices": ("ins_code","date_gregorian"),
  "shares": ("ins_code","date_gregorian"), "shares_asof": ("ins_code","price_date"),
- "classifications": ("ins_code",), "unresolved_classification": ("ins_code",),
+ "classifications": ("ins_code",), "membership_history": ("ins_code","observed_at"),
+ "adjusted_prices": ("ins_code","date_gregorian","provider"), "adjusted_price_batches": ("batch_id",),
+ "benchmark_catalog": ("index_code",), "benchmarks": ("index_code","date_gregorian","provider"),
+ "unresolved_classification": ("ins_code",),
  "corporate_actions": ("ins_code","date_gregorian","raw_event_type","source_endpoint"),
  "price_adjustments": ("ins_code","date_gregorian"),
  "dividend_notices": ("ins_code","source_notice_id"),
@@ -81,15 +90,30 @@ def _identity(conn, path):
 def _ids(conn, groups, instruments):
     if not _exists(conn,"equity_universe"): raise ExportError("required table equity_universe is missing")
     has_class=_exists(conn,"instrument_classifications")
+    has_history=_exists(conn,"instrument_classification_history")
     where=["e.decision='eligible'","e.kind='ordinary_equity'","e.market IN ('TSE','IFB','IFB_BASE')"]
     args=[]
-    join=" LEFT JOIN instrument_classifications ic ON ic.ins_code=e.ins_code" if has_class else ""
+    join=""
     if groups:
-        if not has_class: raise ExportError("group filter requires instrument_classifications")
-        where.append("ic.c_sec_val IN ("+",".join("?" for _ in groups)+")"); args.extend(groups)
+        placeholders=",".join("?" for _ in groups)
+        if has_history:
+            # Select the union of instruments ever observed in the requested
+            # groups. The exported history still controls each date's true
+            # forward-only membership; this is only a sample-universe filter.
+            where.append(
+                "EXISTS (SELECT 1 FROM instrument_classification_history ih "
+                f"WHERE ih.ins_code=e.ins_code AND ih.sector_code IN ({placeholders}))"
+            )
+        elif has_class:
+            join=" LEFT JOIN instrument_classifications ic ON ic.ins_code=e.ins_code"
+            where.append(f"ic.c_sec_val IN ({placeholders})")
+        else:
+            raise ExportError("group filter requires instrument_classification_history or instrument_classifications")
+        args.extend(groups)
     if instruments:
         where.append("e.ins_code IN ("+",".join("?" for _ in instruments)+")"); args.extend(instruments)
-    rows=[str(r[0]) for r in conn.execute("SELECT e.ins_code FROM equity_universe e"+join+" WHERE "+" AND ".join(where)+" ORDER BY e.ins_code",args)]
+    rows=[str(r[0]) for r in conn.execute(
+        "SELECT e.ins_code FROM equity_universe e"+join+" WHERE "+" AND ".join(where)+" ORDER BY e.ins_code",args)]
     if not rows: raise ExportError("the selected filters produced no eligible ordinary equities")
     return rows
 
