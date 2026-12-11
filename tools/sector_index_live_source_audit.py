@@ -95,7 +95,7 @@ TABLES = {
                     "relative_strength_rank", "observations_count"),
     },
     "group_rotation_daily": {
-        "id": "group_code", "date": "date",
+        "id": None, "date": "date",
         "keys": ("group_level", "group_code", "date", "horizon_sessions",
                  "benchmark_id", "methodology_version"),
         "nulls": ("group_level", "group_code", "date", "benchmark_id",
@@ -107,12 +107,12 @@ TABLES = {
                     "decline_count", "flat_count"),
     },
     "market_indices": {
-        "id": "index_code", "date": "retrieved_at", "keys": ("index_code",),
+        "id": None, "date": "retrieved_at", "keys": ("index_code",),
         "nulls": ("index_code", "market", "index_name", "index_kind", "provider"),
         "numeric": ("active",),
     },
     "market_index_daily": {
-        "id": "index_code", "date": "date", "keys": ("index_code", "date", "provider"),
+        "id": None, "date": "date", "keys": ("index_code", "date", "provider"),
         "nulls": ("index_code", "date", "index_close", "provider", "source_url", "quality_status"),
         "numeric": ("index_close", "index_low", "index_high"),
     },
