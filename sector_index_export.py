@@ -515,6 +515,34 @@ def export_bundle(snapshot_db,output_dir,*,start_date=None,end_date=None,group_c
                     action_counts=[{"verification_status":"column_absent","rows":int(conn.execute(
                         "SELECT COUNT(*) FROM corporate_actions WHERE ins_code IN ("+_ph(ids)+")",ids).fetchone()[0])}]
             gap_count=int(conn.execute("SELECT COUNT(*) FROM data_gaps WHERE ins_code IN ("+_ph(ids)+")",ids).fetchone()[0]) if _exists(conn,"data_gaps") else 0
+            membership_history_summary={"status":"table_missing","rows":0,"groups":0,"first_observed_date":None,"last_observed_date":None}
+            if _exists(conn,"instrument_classification_history"):
+                membership_history_summary=dict(conn.execute(
+                    """SELECT 'observed_history_forward_only' AS status,COUNT(*) AS rows,
+                              COUNT(DISTINCT sector_code) AS groups,
+                              MIN(COALESCE(observed_date,substr(observed_at,1,10))) AS first_observed_date,
+                              MAX(COALESCE(observed_date,substr(observed_at,1,10))) AS last_observed_date
+                       FROM instrument_classification_history WHERE ins_code IN (""" + _ph(ids) + ")",
+                    ids).fetchone())
+            adjusted_summary={"rows":0,"versioned_instruments":0,"revisions_detected":0}
+            if _exists(conn,"instrument_adjusted_prices"):
+                adjusted_summary["rows"]=int(conn.execute(
+                    "SELECT COUNT(*) FROM instrument_adjusted_prices WHERE ins_code IN ("+_ph(ids)+")",ids
+                ).fetchone()[0])
+            if _exists(conn,"instrument_adjusted_price_batches"):
+                adjusted_summary["versioned_instruments"]=int(conn.execute(
+                    "SELECT COUNT(DISTINCT ins_code) FROM instrument_adjusted_price_batch_state WHERE ins_code IN ("+_ph(ids)+")",
+                    ids).fetchone()[0]) if _exists(conn,"instrument_adjusted_price_batch_state") else 0
+                adjusted_summary["revisions_detected"]=int(conn.execute(
+                    "SELECT COUNT(*) FROM instrument_adjusted_price_batches WHERE ins_code IN ("+_ph(ids)+") AND history_revision_detected=1",
+                    ids).fetchone()[0])
+            benchmark_summary={}
+            if _exists(conn,"market_index_daily"):
+                benchmark_summary={str(row["index_code"]):dict(row) for row in conn.execute(
+                    """SELECT index_code,COUNT(*) AS rows,MIN(date) AS first_date,MAX(date) AS last_date,
+                              COUNT(DISTINCT provider) AS provider_count
+                       FROM market_index_daily WHERE index_code IN ("""+",".join("?" for _ in BENCHMARK_CODES)+""")
+                       GROUP BY index_code ORDER BY index_code""",BENCHMARK_CODES)}
             coverage_status_counts=dict(Counter(row["status"] for row in coverage))
             recon={"scope":"operational source snapshot; not reference-file reconciliation",
                 "universe_categories":categories,"eligible_ordinary_equity_count":eligible,
@@ -523,12 +551,13 @@ def export_bundle(snapshot_db,output_dir,*,start_date=None,end_date=None,group_c
                 "eligible_missing_current_sector_code":max(0,eligible-class_covered),
                 "unresolved_classification_file":"quality/unresolved_classification.csv.gz",
                 "current_group_count":group_count,"all_instrument_classification_rows":class_count,
-                "historical_membership_status":"not_supplied_by_current_classification_snapshot",
+                "historical_membership_status":membership_history_summary,
                 "selected_price_rows_missing_observed_shares_asof":missing_asof,
                 "issued_share_rows_by_basis":share_basis_counts,
                 "corporate_action_rows_by_verification_status":action_counts,
                 "dividend_notice_count":dividend_total,"verified_cash_dividend_event_count":dividend_verified,
-                "data_gap_row_count":gap_count,"collection_coverage_status_counts":coverage_status_counts}
+                "data_gap_row_count":gap_count,"collection_coverage_status_counts":coverage_status_counts,
+                "adjusted_price_snapshot_summary":adjusted_summary,"official_benchmark_rows":benchmark_summary}
             rp=stage/"quality"/"reconciliation.json"; rp.parent.mkdir(parents=True,exist_ok=True); rp.write_text(json.dumps(recon,ensure_ascii=False,indent=2)+"\n",encoding="utf-8")
             files.append({"dataset":"reconciliation","partition":None,"path":rp.relative_to(stage).as_posix(),"row_count":len(categories),"unique_key_count":len(categories),"duplicate_key_count":0,"columns":[],"sha256":_sha(rp),"size_bytes":rp.stat().st_size,"format":"json"})
             totals={}
@@ -540,7 +569,12 @@ def export_bundle(snapshot_db,output_dir,*,start_date=None,end_date=None,group_c
                 "source_database":identity,"schema_version":identity["user_version"],"query":{"from_date":start,"to_date":end,"group_codes":list(group_codes),"instrument_ids":list(instrument_ids),
                 "universe_policy":"stored eligible ordinary_equity in TSE/IFB/IFB_BASE","price_basis":"raw_unadjusted_official_close",
                 "shares_basis":"dated_instrument_history is observed; bracketed samples and unavailable remain distinct",
-                "classification_basis":"current snapshot only; not historical membership","corporate_action_policy":"raw evidence only",
+                "classification_basis":"point-in-time observations exported separately; only explicit source_effective_date/backfilled_verified intervals are verified membership periods",
+                "adjusted_price_basis":"BRSAPI Candlestick type=3 adjusted close proxy; component semantics are not independently verified; batch lineage and overlap revisions are exported",
+                "benchmark_basis":"official TSETMC price-index levels; both TSE and IFB series are included",
+                "mixed_market_benchmark_policy":"unresolved by design; export both market benchmarks and do not synthesize a mixed benchmark",
+                "relative_strength_comparability_warning":"type-3 adjusted-close total-return proxy versus official price-index benchmark is not a like-for-like return basis",
+                "corporate_action_policy":"raw evidence only",
                 "dividend_policy":"notice discovery only; no Ex-date or verified dividend inferred"},
                 "instrument_count":len(instrument_rows),"eligible_ordinary_equity_count":eligible,
                 "selected_eligible_ordinary_equity_count":len(ids),"current_group_count":group_count,
@@ -556,7 +590,7 @@ def export_bundle(snapshot_db,output_dir,*,start_date=None,end_date=None,group_c
                 "currency":"not independently verified by the source database; do not infer currency from this export",
                 "unit_verification_status":"unverified",
                 "reproducibility":"Set SOURCE_DATE_EPOCH to a fixed Unix timestamp for a byte-reproducible manifest; partition data files use fixed gzip timestamps.",
-                "known_non_equivalences":["current classification is not historical membership","bracketed_equal_samples is not an observed share count","dividend_notices are not verified dividend events","corporate_actions and price adjustments are not automatically verified events"]}
+                "known_non_equivalences":["classification observations are not verified legal effective dates unless explicitly sourced","bracketed_equal_samples is not an observed share count","BRSAPI type-3 component semantics and history completeness are not independently verified","official TSETMC benchmark series are price indices, not total-return indices","dividend_notices are not verified dividend events","corporate_actions and price adjustments are not automatically verified events"]}
             mp=stage/"manifest.json"; mp.write_text(json.dumps(manifest,ensure_ascii=False,indent=2)+"\n",encoding="utf-8")
             sums=[(item["sha256"],item["path"]) for item in files]+[(_sha(mp),"manifest.json")]
             (stage/"checksums.sha256").write_text("".join(f"{h}  {p}\n" for h,p in sorted(sums,key=lambda x:x[1])),encoding="ascii")
