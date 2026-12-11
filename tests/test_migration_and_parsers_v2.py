@@ -65,7 +65,7 @@ def test_v1_database_is_backed_up_archived_and_migrated_without_losing_rows(tmp_
 
 def test_fresh_database_needs_no_backup(tmp_path):
     conn = connect(tmp_path / "new.sqlite")
-    assert conn.last_migration["from"] == 0 and conn.last_migration["to"] == 5
+    assert conn.last_migration["from"] == 0 and conn.last_migration["to"] == 6
     assert conn.last_migration["backup"] is None and conn.execute("PRAGMA user_version").fetchone()[0] == 6
     conn.close()
 
