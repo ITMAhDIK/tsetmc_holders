@@ -32,11 +32,15 @@ Only executed trading sessions participate. Missing closes break the chain.
 
 ### Adjusted total return
 
-BRSAPI Candlestick type 3 supplies adjusted daily close. It is used as the adjusted total-return proxy:
+BRSAPI Candlestick type 3 supplies adjusted daily close. It is used as the vendor-adjusted total-return proxy:
 
 `total_return[t] = adjusted_close[t] / adjusted_close[t-1] - 1`
 
-CODAL DPS is **not** added to this series, because that would double-count dividend adjustments already represented by the adjusted close. Missing adjusted candles break the chain; there is no forward-fill.
+CODAL DPS is **not** added to this series, because that could double-count dividend adjustments already represented by the adjusted close. Missing adjusted candles break the chain; there is no forward-fill.
+
+**Important verification boundary:** the provider's API response only identifies the candle as `type=3` / `candle_daily_adjusted`. This project has not independently verified whether the series includes cash dividends, capital increases, bonus shares, rights issues or every other corporate-action type. It has also not independently verified whether the provider re-back-adjusts the full historical series on each download. Treat the series as a vendor-adjusted proxy, not a fully certified dividend/corporate-action ledger.
+
+From schema v6, every successful type-3 response is stored as one batch with retrieval time, first/last date, row count, content SHA-256 and overlap revision statistics. The active `instrument_adjusted_prices` rows are replaced atomically from one response. This prevents row-wise mixing of dates from multiple downloads in the active read model. Historical batch metadata remains retained, but prior candle values are not archived in the batch metadata. A subsequent response that changes an overlapping date is marked `history_revision_detected`; this detects changed values, not the vendor's reason for changing them.
 
 ### Relative strength
 
@@ -59,7 +63,7 @@ TSETMC InstrumentIdentity and BRSAPI Symbol provide current classification snaps
 ## Compatibility and security
 
 - Existing TSETMC and CODAL source tables are preserved.
-- Schema v5 is additive and retains the repository's backup-before-migration behavior.
+- Schema v6 is additive and retains the repository's backup-before-migration behavior; v6 adds adjusted-candle batch lineage tables.
 - Provider payloads, source URLs and retrieval timestamps are retained.
 - API keys are never written in clear text to SQLite, logs, exported workbooks or Git.
 - Collection is sequential and uses the existing central SQLite writer.
