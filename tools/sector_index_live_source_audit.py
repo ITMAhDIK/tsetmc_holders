@@ -409,7 +409,10 @@ def _universe_report(
         group_register = [
             dict(row) for row in conn.execute(f"""
                 SELECT c.c_sec_val AS group_code,c.l_sec_val AS group_name,
-                       COUNT(DISTINCT e.ins_code) AS eligible_instrument_count
+                       COUNT(DISTINCT e.ins_code) AS eligible_instrument_count,
+                       COUNT(DISTINCT CASE WHEN e.market='TSE' THEN e.ins_code END) AS tse_instrument_count,
+                       COUNT(DISTINCT CASE WHEN e.market='IFB' THEN e.ins_code END) AS ifb_instrument_count,
+                       COUNT(DISTINCT CASE WHEN e.market='IFB_BASE' THEN e.ins_code END) AS ifb_base_instrument_count
                 FROM {table_q} e JOIN {class_q} c ON c.ins_code=e.ins_code
                 WHERE {ELIGIBLE_WHERE} AND c.c_sec_val IS NOT NULL AND TRIM(c.c_sec_val)<>''
                 GROUP BY c.c_sec_val,c.l_sec_val ORDER BY c.c_sec_val,c.l_sec_val
@@ -666,7 +669,7 @@ def render_markdown(report: dict[str, Any]) -> str:
     ]
     for row in universe.get("current_group_register", []):
         lines.append("| %s | %s | %s |" % (
-            row.get("group_code"), row.get("group_name"), row.get("eligible_instrument_count")
+            row.get("group_code"), row.get("group_name"), row.get("eligible_instrument_count"),\n            row.get("tse_instrument_count"), row.get("ifb_instrument_count"), row.get("ifb_base_instrument_count")
         ))
     lines.extend([
         "",
