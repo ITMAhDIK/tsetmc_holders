@@ -180,8 +180,11 @@ def main(argv=None) -> int:
             "daily_request_limit": cfg.brsapi_daily_request_limit,
             "results": results,
         }
+        output["clean_snapshot_count"] = sum(
+            item["status"] in ("ok", "skipped_clean_snapshot") for item in results
+        )
         print(json.dumps(output, ensure_ascii=False, indent=2))
-        return 0 if output["success_count"] == len(rows) else 1
+        return 0 if output["clean_snapshot_count"] == len(rows) else 1
     finally:
         conn.close()
 
