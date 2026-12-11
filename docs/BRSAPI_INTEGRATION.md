@@ -48,7 +48,9 @@ For 21, 63, 126 and 252 observed return sessions:
 
 `RS = (1 + stock_compounded_return) / (1 + benchmark_compounded_return) - 1`
 
-The instrument leg uses BRSAPI type-3 adjusted total returns; the benchmark leg uses the same-market official TSETMC daily index series. This aligns the stock leg with the dividend/corporate-action-adjusted series instead of comparing it with raw close returns. TSE uses index code `32097828799138957`; IFB and IFB Base use `43685683301327984`. Cross-sectional ranks are recalculated across symbols with the same date, benchmark and horizon. The source index is stored as published; the method/version and benchmark code are retained with the observations.
+The persisted implementation uses **raw TSETMC price returns** for the instrument leg (`return_basis=raw_price_vs_official_index`) and the same-market official TSETMC daily **price-index** return for the benchmark leg. This is a like-for-like price-return comparison; it does not use the BRSAPI type-3 adjusted total-return proxy. TSE uses index code `32097828799138957`; IFB and IFB Base use `43685683301327984`. Cross-sectional ranks are recalculated across symbols with the same date, benchmark and horizon. The source index is stored as published; the method/version, return basis and benchmark code are retained with the observations.
+
+The type-3 adjusted-close proxy is separately used for `instrument_return_daily.total_return` / `total_return_index` and for the group-rotation equal-/cap-weighted return components. The group-rotation record therefore carries price-basis relative strength alongside adjusted-return performance fields; these are distinct measures and must not be conflated. A future TR-relative-strength series would need a total-return benchmark or a separately approved methodology.
 
 ### Rotation
 
