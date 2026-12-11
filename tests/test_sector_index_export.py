@@ -358,7 +358,7 @@ def test_export_is_read_only_and_preserves_source_evidence(tmp_path):
     rs = read_gzip_csv(next((output / "instrument_relative_strength").glob("*.csv.gz")))
     assert len(rs) == 1
     assert rs[0]["benchmark_type"] == "official_price_index"
-    assert rs[0]["return_basis"] == "adjusted_close_proxy"
+    assert rs[0]["return_basis"] == "raw_price_vs_official_index"
 
     rotation = read_gzip_csv(next((output / "group_rotation").glob("*.csv.gz")))
     assert len(rotation) == 1
