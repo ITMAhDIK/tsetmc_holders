@@ -662,6 +662,126 @@ class Repository:
             total += len(chunk)
         return total
 
+    def replace_adjusted_price_snapshot(self, ins_code: str, rows: list[dict], source_url: str,
+                                        provider: str = "brsapi_candlestick_type_3") -> dict:
+        """Atomically replace one instrument/provider's active type-3 series.
+
+        The provider response is treated as one indivisible snapshot. Old rows
+        are never left alongside new rows in the active read model. Batch
+        metadata records overlap revisions so callers can detect whether a
+        later download changed already-observed historical candles.
+        """
+        import hashlib
+        from decimal import Decimal, InvalidOperation
+
+        if not rows:
+            return {"row_count": 0, "batch_id": None, "status": "empty"}
+
+        ordered = sorted(rows, key=lambda row: str(row["date"]))
+        dates = [str(row["date"]) for row in ordered]
+        if len(dates) != len(set(dates)):
+            raise ValueError("adjusted-price snapshot contains duplicate dates")
+        for row in ordered:
+            try:
+                close = Decimal(str(row["close"]))
+            except (InvalidOperation, TypeError, ValueError) as exc:
+                raise ValueError(f"invalid adjusted close on {row.get('date')}") from exc
+            if not close.is_finite() or close <= 0:
+                raise ValueError(f"non-positive or non-finite adjusted close on {row.get('date')}")
+
+        # Canonical numeric text makes the content hash independent of dict
+        # insertion order and stable across equivalent Decimal representations.
+        canonical = []
+        for row in ordered:
+            canonical.append({
+                "date": str(row["date"]),
+                "open": str(row.get("open")) if row.get("open") is not None else None,
+                "high": str(row.get("high")) if row.get("high") is not None else None,
+                "low": str(row.get("low")) if row.get("low") is not None else None,
+                "close": str(row["close"]),
+                "volume": row.get("volume"),
+            })
+        canonical_text = json.dumps(canonical, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+        content_sha = hashlib.sha256(canonical_text.encode("utf-8")).hexdigest()
+        retrieved_at = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+        batch_id = hashlib.sha256(
+            f"{ins_code}|{provider}|{retrieved_at}|{content_sha}".encode("utf-8")
+        ).hexdigest()
+
+        previous_state = self.conn.execute(
+            """SELECT active_batch_id FROM instrument_adjusted_price_batch_state
+               WHERE ins_code=? AND provider=?""", (ins_code, provider)
+        ).fetchone()
+        previous_batch_id = str(previous_state["active_batch_id"]) if previous_state else None
+        previous_rows = {
+            str(row["date"]): Decimal(str(row["close"]))
+            for row in self.conn.execute(
+                """SELECT date,close FROM instrument_adjusted_prices
+                   WHERE ins_code=? AND provider=?""", (ins_code, provider)
+            )
+        }
+        new_closes = {str(row["date"]): Decimal(str(row["close"])) for row in ordered}
+        overlap = set(previous_rows).intersection(new_closes)
+        changed = sum(1 for day in overlap if previous_rows[day] != new_closes[day])
+
+        # The full active-series replacement, batch metadata and active pointer
+        # commit together. A failed insert leaves the previous active series intact.
+        with self.conn:
+            self.conn.execute(
+                """INSERT INTO instrument_adjusted_price_batches(
+                   batch_id,ins_code,provider,source_endpoint,source_url,retrieved_at,
+                   first_date,last_date,row_count,content_sha256,previous_batch_id,
+                   overlap_compared_rows,overlap_changed_rows,history_revision_detected,
+                   semantics_status,snapshot_status)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (batch_id,ins_code,provider,"Candlestick.php?type=3",source_url,retrieved_at,
+                 dates[0],dates[-1],len(ordered),content_sha,previous_batch_id,len(overlap),
+                 changed,int(changed > 0),"vendor_type3_components_unverified",
+                 "single_response_snapshot_history_completeness_unverified"),
+            )
+            self.conn.execute(
+                "DELETE FROM instrument_adjusted_prices WHERE ins_code=? AND provider=?",
+                (ins_code,provider),
+            )
+            self.conn.executemany(
+                """INSERT INTO instrument_adjusted_prices(
+                   ins_code,date,open,high,low,close,volume,provider,source_endpoint,
+                   source_url,raw_json,retrieved_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
+                [(ins_code,row["date"],db_num(row.get("open")),db_num(row.get("high")),
+                  db_num(row.get("low")),db_num(row["close"]),row.get("volume"),provider,
+                  "Candlestick.php?type=3",source_url,
+                  json.dumps(row.get("raw",{}),ensure_ascii=False,default=_json_default),retrieved_at)
+                 for row in ordered],
+            )
+            self.conn.execute(
+                """INSERT INTO instrument_adjusted_price_batch_state(ins_code,provider,active_batch_id,updated_at)
+                   VALUES (?,?,?,?)
+                   ON CONFLICT(ins_code,provider) DO UPDATE SET
+                   active_batch_id=excluded.active_batch_id,updated_at=excluded.updated_at""",
+                (ins_code,provider,batch_id,retrieved_at),
+            )
+        return {
+            "row_count": len(ordered), "batch_id": batch_id, "retrieved_at": retrieved_at,
+            "first_date": dates[0], "last_date": dates[-1],
+            "content_sha256": content_sha, "previous_batch_id": previous_batch_id,
+            "overlap_compared_rows": len(overlap), "overlap_changed_rows": changed,
+            "history_revision_detected": bool(changed),
+            "semantics_status": "vendor_type3_components_unverified",
+        }
+
+    def get_active_adjusted_price_batch(self, ins_code: str,
+                                        provider: str = "brsapi_candlestick_type_3") -> dict | None:
+        if not self.conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='instrument_adjusted_price_batch_state'"
+        ).fetchone():
+            return None
+        row = self.conn.execute(
+            """SELECT b.* FROM instrument_adjusted_price_batch_state s
+               JOIN instrument_adjusted_price_batches b ON b.batch_id=s.active_batch_id
+               WHERE s.ins_code=? AND s.provider=?""", (ins_code,provider)
+        ).fetchone()
+        return dict(row) if row else None
+
     def get_adjusted_prices(self, ins_code: str, provider: str = "brsapi_candlestick_type_3") -> list[dict]:
         if not self.conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='instrument_adjusted_prices'").fetchone():
             return []
