@@ -57,7 +57,7 @@ def test_v1_database_is_backed_up_archived_and_migrated_without_losing_rows(tmp_
 
     for _ in range(2):
         reopened = connect(db)
-        assert reopened.last_migration["from"] == 5 and reopened.last_migration["to"] == 6
+        assert reopened.last_migration["from"] == 6 and reopened.last_migration["to"] == 6
         assert reopened.last_migration["backup"] is None
         assert reopened.execute("PRAGMA user_version").fetchone()[0] == 6
         reopened.close()
