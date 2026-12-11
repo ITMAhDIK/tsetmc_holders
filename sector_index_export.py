@@ -26,6 +26,10 @@ ADJUSTMENT_COLUMNS = ["ins_code","symbol","date_gregorian","p_closing_adjusted",
 DIVIDEND_COLUMNS = ["ins_code","symbol","source_notice_id","title","announcement_date","assembly_date","ex_date","payment_date","dps","source_url","approval_status","verification_status","revision_of","raw_json","retrieved_at"]
 GAP_COLUMNS = ["id","ins_code","id_scheme","shareholder_id","date_from","date_to","data_available","reason","endpoint","created_at"]
 COVERAGE_COLUMNS = ["ins_code","endpoint","request_key","status","rows","detail","updated_at"]
+FLOW_COLUMNS = ["ins_code","date_gregorian","buy_count_individual","buy_count_legal","sell_count_individual","sell_count_legal","buy_volume_individual","buy_volume_legal","sell_volume_individual","sell_volume_legal","buy_value_individual","buy_value_legal","sell_value_individual","sell_value_legal","net_individual_flow_value","net_legal_flow_value","net_individual_flow_volume","net_legal_flow_volume","provider","source_endpoint","source_url","raw_json","retrieved_at"]
+RETURN_COLUMNS = ["ins_code","date_gregorian","methodology_version","price_close","previous_price_close","price_return","price_return_index","cash_dividend_per_share","dividend_event_count","corporate_action_factor","total_return","total_return_index","quality_status","quality_notes","calculated_at","adjusted_close","total_return_source"]
+RS_COLUMNS = ["ins_code","date_gregorian","benchmark_id","benchmark_type","horizon_sessions","methodology_version","instrument_cumulative_return","benchmark_cumulative_return","relative_strength","relative_strength_rank","observations_count","quality_status","quality_notes","calculated_at","return_basis"]
+ROTATION_COLUMNS = ["group_level","group_code","date_gregorian","horizon_sessions","benchmark_id","methodology_version","group_name","relative_strength","rank","rank_change","constituents_expected","constituents_with_data","coverage_ratio","quality_status","quality_notes","calculated_at","group_total_return","cap_weighted_return","net_individual_flow_value","net_legal_flow_value","flow_coverage_ratio","advance_count","decline_count","flat_count","rotation_state"]
 KEYS = {
  "universe": ("ins_code",), "prices": ("ins_code","date_gregorian"),
  "shares": ("ins_code","date_gregorian"), "shares_asof": ("ins_code","price_date"),
@@ -36,7 +40,11 @@ KEYS = {
  "corporate_actions": ("ins_code","date_gregorian","raw_event_type","source_endpoint"),
  "price_adjustments": ("ins_code","date_gregorian"),
  "dividend_notices": ("ins_code","source_notice_id"),
- "quality": ("id",), "coverage": ("ins_code","endpoint","request_key")
+ "quality": ("id",), "coverage": ("ins_code","endpoint","request_key"),
+ "investor_flow": ("ins_code","date_gregorian","provider"),
+ "instrument_returns": ("ins_code","date_gregorian","methodology_version"),
+ "instrument_relative_strength": ("ins_code","date_gregorian","benchmark_id","horizon_sessions","methodology_version"),
+ "group_rotation": ("group_level","group_code","date_gregorian","horizon_sessions","benchmark_id","methodology_version")
 }
 
 class ExportError(RuntimeError):
