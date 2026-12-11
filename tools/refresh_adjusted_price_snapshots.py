@@ -67,6 +67,8 @@ def main(argv=None) -> int:
     ap.add_argument("--sector-code", action="append", default=[], help="sector code (repeatable)")
     ap.add_argument("--ins-code", action="append", default=[], help="explicit ins_code (repeatable)")
     ap.add_argument("--limit", type=int, default=None, help="optional cap on number of selected instruments")
+    ap.add_argument("--force", action="store_true",
+                    help="re-download even when a clean v6 type-3 batch is already stored")
     ap.add_argument("--dry-run", action="store_true", help="list selected instruments without migration, writes, or network")
     args = ap.parse_args(argv)
 
@@ -108,6 +110,20 @@ def main(argv=None) -> int:
                     results.append({"ins_code": ins, "status": "skipped", "reason": "missing symbol"})
                     continue
                 endpoint = "brsapi_adjusted_prices"
+                if not args.force:
+                    existing = repo.conn.execute(
+                        """SELECT download_id,row_count,first_date,last_date
+                           FROM instrument_adjusted_price_downloads
+                           WHERE ins_code=? AND provider='brsapi_candlestick_type_3'
+                           ORDER BY retrieved_at DESC,download_id DESC LIMIT 1""", (ins,)
+                    ).fetchone()
+                    if existing:
+                        results.append({
+                            "ins_code": ins, "symbol": symbol, "status": "skipped_clean_snapshot",
+                            "rows": int(existing["row_count"]), "download_id": existing["download_id"],
+                            "first_date": existing["first_date"], "last_date": existing["last_date"],
+                        })
+                        continue
                 if repo.get_brsapi_request_usage() >= cfg.brsapi_daily_request_limit:
                     results.append({"ins_code": ins, "symbol": symbol, "status": "quota_exhausted"})
                     break
