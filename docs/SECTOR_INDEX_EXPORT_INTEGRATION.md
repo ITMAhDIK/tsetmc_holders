@@ -111,6 +111,19 @@ quality/quality.csv.gz retains source data_gaps. quality/coverage.json retains p
 
 The command accepts only a caller-prepared snapshot. It never defaults to a live production path. The export tool and selected-group sample extractor operate only on the explicit snapshot file; neither contacts production nor runs the collectors.
 
+### Prepare the source data before snapshotting
+
+The snapshot and exporter are read-only. They do not perform collection or recalculate analytics. On the normal application host, first ensure the required TSETMC data and BRSAPI backfill are present. BRSAPI adjusted candles and investor flows require `BRSAPI_API_KEY`. The collection pipeline refreshes official benchmark histories on its normal first-eligible-symbol path.
+
+If the persisted per-instrument return/relative-strength and group-rotation tables are stale, run the existing local-only rebuild **before** creating the snapshot:
+
+```bash
+python main.py --rebuild-analytics
+```
+
+This command updates derived analytics tables in the operational SQLite database; it is separate from the read-only snapshot/export process. Use the normal backup/change-control practice for that database. Do not run the rebuild against the scoped snapshot or expect the exporter to calculate missing analytics.
+
+
 First create a **scoped** snapshot after an operator has checked production load, WAL growth and free disk space:
 
     python tools/create_sector_index_snapshot.py --source-db /srv/tloomberg/source/tsetmc_holdings.sqlite --destination-db /safe/snapshots/sector-index-source.sqlite --minimum-free-gib 1.0 --max-read-seconds 600 --max-wal-growth-mib 256
