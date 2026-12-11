@@ -6,7 +6,7 @@ from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Iterable, Sequence
 
-CONTRACT_VERSION = "1.1"
+CONTRACT_VERSION = "1.2"
 BENCHMARK_CODES = ("32097828799138957", "43685683301327984")
 ELIGIBLE_MARKETS = ("TSE", "IFB", "IFB_BASE")
 
