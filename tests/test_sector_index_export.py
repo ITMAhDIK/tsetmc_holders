@@ -218,8 +218,8 @@ def make_snapshot(path: Path) -> None:
     con.execute(
         "INSERT INTO instrument_relative_strength_daily VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (INS,"2026-12-01","32097828799138957","official_price_index",21,"rs-v1",
-         0.10,0.08,0.0185,4,21,"partial","TR proxy vs price index caveat",
-         "2026-12-01T11:00:00Z","adjusted_close_proxy"),
+         0.10,0.08,0.0185,4,21,"partial","raw price vs official price index",
+         "2026-12-01T11:00:00Z","raw_price_vs_official_index"),
     )
     con.execute(
         "INSERT INTO group_rotation_daily VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
