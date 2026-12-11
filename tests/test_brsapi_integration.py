@@ -175,12 +175,13 @@ def test_v0_database_migrates_to_v5_without_losing_preexisting_tables(tmp_path):
 
     upgraded=connect(path)
     try:
-        assert upgraded.execute("PRAGMA user_version").fetchone()[0] == 5
+        assert upgraded.execute("PRAGMA user_version").fetchone()[0] == 6
         assert upgraded.execute("SELECT symbol FROM companies").fetchone()[0] == "TEST"
         assert upgraded.execute("SELECT value FROM legacy_meta WHERE key='state'").fetchone()[0] == "preserve"
         tables={r[0] for r in upgraded.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         assert {"instrument_adjusted_prices","instrument_investor_flow_daily","market_indices",
-                "market_index_daily","brsapi_index_snapshots","brsapi_request_usage"} <= tables
+                "market_index_daily","brsapi_index_snapshots","brsapi_request_usage",
+                "instrument_adjusted_price_batches","instrument_adjusted_price_batch_state"} <= tables
     finally:
         upgraded.close()
 
@@ -246,3 +247,37 @@ def test_integrated_rebuild_creates_adjusted_returns_rs_and_sector_rotation(tmp_
     assert sector["advance_count"] == 1
     assert sector["rotation_state"] == "leading_positive_flow"
     conn.close()
+
+
+def test_adjusted_price_snapshot_replaces_active_rows_and_detects_overlap_revision(tmp_path):
+    conn = connect(tmp_path / "adjusted-batches.sqlite")
+    repo = Repository(conn)
+    ins = "12345678901234567"
+    try:
+        first = repo.replace_adjusted_price_snapshot(ins, [
+            {"date": "2026-12-01", "close": Decimal("1000"), "raw": {"close": "1000"}},
+            {"date": "2026-12-02", "close": Decimal("1010"), "raw": {"close": "1010"}},
+        ], "fixture://first")
+        assert first["row_count"] == 2
+        assert first["batch_id"]
+        assert first["history_revision_detected"] is False
+        assert [r["date"] for r in repo.get_adjusted_prices(ins)] == ["2026-12-01", "2026-12-02"]
+
+        second = repo.replace_adjusted_price_snapshot(ins, [
+            {"date": "2026-12-02", "close": Decimal("1020"), "raw": {"close": "1020"}},
+            {"date": "2026-12-03", "close": Decimal("1030"), "raw": {"close": "1030"}},
+        ], "fixture://second")
+        active_rows = repo.get_adjusted_prices(ins)
+        assert [r["date"] for r in active_rows] == ["2026-12-02", "2026-12-03"]
+        assert second["previous_batch_id"] == first["batch_id"]
+        assert second["overlap_compared_rows"] == 1
+        assert second["overlap_changed_rows"] == 1
+        assert second["history_revision_detected"] is True
+        active = repo.get_active_adjusted_price_batch(ins)
+        assert active["batch_id"] == second["batch_id"]
+        assert active["history_revision_detected"] == 1
+        assert conn.execute(
+            "SELECT COUNT(*) FROM instrument_adjusted_price_batches WHERE ins_code=?", (ins,)
+        ).fetchone()[0] == 2
+    finally:
+        conn.close()
