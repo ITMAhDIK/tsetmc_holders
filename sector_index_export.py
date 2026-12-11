@@ -257,15 +257,26 @@ def export_bundle(snapshot_db,output_dir,*,start_date=None,end_date=None,group_c
                     "COALESCE("+_expr(hcols,"observed_date").split(" AS ")[0]+",substr(ih.observed_at,1,10))"
                     if "observed_date" in hcols else "substr(ih.observed_at,1,10)"
                 )
-                membership_q="""SELECT ih.ins_code,ih.observed_at,"""+observed_date_expr+""",
-                    """+",".join(_expr(hcols,name,f"_{name}").replace(f" AS _{name}", "") for name in ())+"""
-                    ih.effective_from,ih.effective_to,ih.sector_code,ih.sector_name,
-                    ih.subsector_code,ih.subsector_name,ih.membership_basis,ih.quality_status,
-                    """+_expr(hcols,"provider","provider").replace(" AS provider","")+""",
-                    ih.source_endpoint,ih.source_url,ih.raw_json
-                    FROM instrument_classification_history ih
-                    WHERE ih.ins_code IN (""" + _ph(ids) + """)
-                    ORDER BY ih.ins_code,ih.observed_at"""
+                history_select = [
+                    "ih.ins_code",
+                    "ih.observed_at",
+                    observed_date_expr + " AS observed_date",
+                    _expr(hcols,"effective_from","effective_from").replace(" AS effective_from",""),
+                    _expr(hcols,"effective_to","effective_to").replace(" AS effective_to",""),
+                    _expr(hcols,"sector_code","sector_code").replace(" AS sector_code",""),
+                    _expr(hcols,"sector_name","sector_name").replace(" AS sector_name",""),
+                    _expr(hcols,"subsector_code","subsector_code").replace(" AS subsector_code",""),
+                    _expr(hcols,"subsector_name","subsector_name").replace(" AS subsector_name",""),
+                    _expr(hcols,"membership_basis","membership_basis").replace(" AS membership_basis",""),
+                    _expr(hcols,"quality_status","quality_status").replace(" AS quality_status",""),
+                    _expr(hcols,"provider","provider").replace(" AS provider",""),
+                    _expr(hcols,"source_endpoint","source_endpoint").replace(" AS source_endpoint",""),
+                    _expr(hcols,"source_url","source_url").replace(" AS source_url",""),
+                    _expr(hcols,"raw_json","raw_json").replace(" AS raw_json",""),
+                ]
+                membership_q=("SELECT "+",".join(history_select)+
+                    " FROM instrument_classification_history ih WHERE ih.ins_code IN ("+
+                    _ph(ids)+") ORDER BY ih.ins_code,ih.observed_at")
                 files+=_write_dataset(stage,"membership_history",MEMBERSHIP_COLUMNS,
                                        conn.execute(membership_q,ids),True,2)
             else:
