@@ -30,16 +30,23 @@ def _extract_tool():
 
 def test_v5_to_v6_migration_keeps_legacy_adjusted_rows_unverified(tmp_path):
     db = tmp_path / "legacy-v5.sqlite"
-    raw = sqlite3.connect(db)
-    raw.executescript(V5_TABLES)
-    raw.execute(
+    # Start with a current database, then model a v5 file that predates both
+    # the batch receipt table and download_id column.
+    current = connect(db)
+    current.execute(
         """INSERT INTO instrument_adjusted_prices(
-           ins_code,date,close,provider,source_endpoint,source_url,retrieved_at)
+           ins_code,date,close,provider,source_endpoint,source_url,retrieved_at,download_id)
            VALUES ('1','2026-01-01',1000,'brsapi_candlestick_type_3',
-                   'Candlestick.php?type=3','fixture://legacy','2026-01-02T00:00:00Z')"""
+                   'Candlestick.php?type=3','fixture://legacy','2026-01-02T00:00:00Z',NULL)"""
     )
-    raw.execute("PRAGMA user_version=5")
-    raw.commit()
+    current.execute("DROP INDEX IF EXISTS idx_adjusted_prices_download_id")
+    current.execute("DROP TABLE instrument_adjusted_price_downloads")
+    current.execute("ALTER TABLE instrument_adjusted_prices DROP COLUMN download_id")
+    current.execute("PRAGMA user_version=5")
+    current.commit()
+    current.close()
+
+    raw = sqlite3.connect(db)
     result = migrate(raw, db, existing_db=False)
     assert result["from"] == 5 and result["to"] == 6
     columns = {r[1] for r in raw.execute("PRAGMA table_info(instrument_adjusted_prices)")}
