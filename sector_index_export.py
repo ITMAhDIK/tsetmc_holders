@@ -672,6 +672,33 @@ def export_bundle(snapshot_db,output_dir,*,start_date=None,end_date=None,group_c
                               COUNT(DISTINCT provider) AS provider_count
                        FROM market_index_daily WHERE index_code IN ("""+",".join("?" for _ in BENCHMARK_CODES)+""")
                        GROUP BY index_code ORDER BY index_code""",BENCHMARK_CODES)}
+            benchmark_catalog_rows=[]
+            if _exists(conn,"market_indices"):
+                benchmark_catalog_rows=[dict(row) for row in conn.execute(
+                    "SELECT index_code,market,index_name,index_kind,provider,active,source_url,retrieved_at "
+                    "FROM market_indices WHERE index_code IN ("+",".join("?" for _ in BENCHMARK_CODES)+") "
+                    "ORDER BY index_code",BENCHMARK_CODES)]
+            expected_market_by_code={
+                "32097828799138957":{"TSE"},
+                "43685683301327984":{"IFB","IFB_BASE"},
+            }
+            catalog_by_code={str(row["index_code"]):row for row in benchmark_catalog_rows}
+            missing_catalog_codes=[code for code in BENCHMARK_CODES if code not in catalog_by_code]
+            catalog_market_mismatches=[
+                {"index_code":code,"expected_markets":sorted(expected),
+                 "catalog_market":catalog_by_code[code].get("market")}
+                for code,expected in expected_market_by_code.items()
+                if code in catalog_by_code and str(catalog_by_code[code].get("market")) not in expected
+            ]
+            benchmark_catalog_audit={
+                "configured_code_by_market":{"TSE":"32097828799138957","IFB/IFB_BASE":"43685683301327984"},
+                "catalog_rows":benchmark_catalog_rows,
+                "missing_catalog_codes":missing_catalog_codes,
+                "market_mismatches":catalog_market_mismatches,
+                "status":("catalog_metadata_present_market_matches" if not missing_catalog_codes and not catalog_market_mismatches
+                          else "catalog_metadata_incomplete_or_market_mismatch"),
+                "identity_and_return_methodology_status":"not_independently_verified_by_exporter",
+            }
             coverage_status_counts=dict(Counter(row["status"] for row in coverage))
             recon={"scope":"operational source snapshot; not reference-file reconciliation",
                 "universe_categories":categories,"eligible_ordinary_equity_count":eligible,
@@ -686,7 +713,8 @@ def export_bundle(snapshot_db,output_dir,*,start_date=None,end_date=None,group_c
                 "corporate_action_rows_by_verification_status":action_counts,
                 "dividend_notice_count":dividend_total,"verified_cash_dividend_event_count":dividend_verified,
                 "data_gap_row_count":gap_count,"collection_coverage_status_counts":coverage_status_counts,
-                "adjusted_price_snapshot_summary":adjusted_summary,"official_benchmark_rows":benchmark_summary}
+                "adjusted_price_snapshot_summary":adjusted_summary,"official_benchmark_rows":benchmark_summary,
+                "benchmark_catalog_audit":benchmark_catalog_audit}
             rp=stage/"quality"/"reconciliation.json"; rp.parent.mkdir(parents=True,exist_ok=True); rp.write_text(json.dumps(recon,ensure_ascii=False,indent=2)+"\n",encoding="utf-8")
             files.append({"dataset":"reconciliation","partition":None,"path":rp.relative_to(stage).as_posix(),"row_count":len(categories),"unique_key_count":len(categories),"duplicate_key_count":0,"columns":[],"sha256":_sha(rp),"size_bytes":rp.stat().st_size,"format":"json"})
             totals={}
@@ -700,7 +728,7 @@ def export_bundle(snapshot_db,output_dir,*,start_date=None,end_date=None,group_c
                 "shares_basis":"dated_instrument_history is observed; bracketed samples and unavailable remain distinct",
                 "classification_basis":"point-in-time observations exported separately; only explicit source_effective_date/backfilled_verified intervals are verified membership periods",
                 "adjusted_price_basis":"BRSAPI Candlestick type=3 adjusted close proxy; component semantics are not independently verified; batch lineage and overlap revisions are exported",
-                "benchmark_basis":"configured TSETMC index-level code pair from the existing analytics mapping; names/market identity must be confirmed by matching market_indices catalog metadata",
+                "benchmark_basis":"configured TSETMC index-level code pair from the existing analytics mapping; catalog market-field agreement is reported separately, while exact name/return methodology remain unverified",
                 "mixed_market_benchmark_policy":"unresolved by design; export both market benchmarks and do not synthesize a mixed benchmark",
                 "relative_strength_comparability_warning":"persisted RS uses raw stock-price returns versus changes in official index levels; whether this is methodologically comparable depends on each index official methodology and remains unverified",
                 "corporate_action_policy":"raw evidence only",
