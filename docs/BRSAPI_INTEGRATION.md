@@ -30,13 +30,15 @@ Raw TSETMC close:
 
 Only executed trading sessions participate. Missing closes break the chain.
 
-### Adjusted total return
+### Type-3 adjusted-close proxy (provider semantics unverified)
 
-BRSAPI Candlestick type 3 supplies adjusted daily close. It is used as the adjusted total-return proxy:
+BRSAPI Candlestick type 3 returns a `candle_daily_adjusted` series. The parser requires type=3, reads the adjusted `close`, and persists adjusted OHLCV. The application calculates an adjusted-return proxy as:
 
-`total_return[t] = adjusted_close[t] / adjusted_close[t-1] - 1`
+`adjusted_close[t] / adjusted_close[t-1] - 1`
 
-CODAL DPS is **not** added to this series, because that would double-count dividend adjustments already represented by the adjusted close. Missing adjusted candles break the chain; there is no forward-fill.
+This repository does **not** contain authoritative provider documentation or controlled reconciliation proving whether type 3 adjusts for cash dividends, capital increases, rights issues, bonus shares, stock dividends, splits, or other corporate events. It is also not proven whether the provider re-back-adjusts the entire history on each download. Do not describe this series as a verified total-return index until those provider semantics are confirmed.
+
+CODAL DPS is not added to the type-3 series by the application. This avoids double-counting if a dividend is already reflected in the vendor adjustment, but it does not prove that the vendor adjusts for every dividend. Missing adjusted candles break the return chain; there is no forward-fill.
 
 ### Relative strength
 
@@ -44,7 +46,7 @@ For 21, 63, 126 and 252 observed return sessions:
 
 `RS = (1 + stock_compounded_return) / (1 + benchmark_compounded_return) - 1`
 
-The instrument leg uses BRSAPI type-3 adjusted total returns; the benchmark leg uses the same-market official TSETMC daily index series. This aligns the stock leg with the dividend/corporate-action-adjusted series instead of comparing it with raw close returns. TSE uses index code `32097828799138957`; IFB and IFB Base use `43685683301327984`. Cross-sectional ranks are recalculated across symbols with the same date, benchmark and horizon. The source index is stored as published; the method/version and benchmark code are retained with the observations.
+The current implementation calls the relative-strength builder with return_basis=`raw_price_vs_official_index` and its default return_field=`price_return`. It therefore compares raw instrument price returns with the same-market official TSETMC price-index returns; it does not use the type-3 adjusted-return proxy for this RS leg. TSE uses index code `32097828799138957`; IFB and IFB Base use `43685683301327984`. Cross-sectional ranks are recalculated across symbols with the same date, benchmark and horizon. The source index is stored as published; the method/version and benchmark code are retained with the observations. A future TR-relative-strength series requires a benchmark total-return series on a comparable basis.
 
 ### Rotation
 
@@ -59,7 +61,7 @@ TSETMC InstrumentIdentity and BRSAPI Symbol provide current classification snaps
 ## Compatibility and security
 
 - Existing TSETMC and CODAL source tables are preserved.
-- Schema v5 is additive and retains the repository's backup-before-migration behavior.
+- Schema v6 is additive and retains the repository's backup-before-migration behavior. V6 records a receipt for each complete type-3 download and tags all current adjusted candle rows with one download_id.
 - Provider payloads, source URLs and retrieval timestamps are retained.
 - API keys are never written in clear text to SQLite, logs, exported workbooks or Git.
 - Collection is sequential and uses the existing central SQLite writer.
