@@ -43,7 +43,7 @@ def test_v1_database_is_backed_up_archived_and_migrated_without_losing_rows(tmp_
 
     conn = connect(db)
     rep = conn.last_migration
-    assert rep["from"] == 1 and rep["to"] == 5 and rep["backup"] and Path(rep["backup"]).exists()
+    assert rep["from"] == 1 and rep["to"] == 6 and rep["backup"] and Path(rep["backup"]).exists()
     assert set(rep["archived"]) == {"shareholder_holdings_v1_archive", "corporate_actions_v1_archive"}
     after = {t: conn.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0] for t in tables}
     assert before == after                                       # nothing deleted
@@ -57,16 +57,16 @@ def test_v1_database_is_backed_up_archived_and_migrated_without_losing_rows(tmp_
 
     for _ in range(2):
         reopened = connect(db)
-        assert reopened.last_migration["from"] == 5 and reopened.last_migration["to"] == 5
+        assert reopened.last_migration["from"] == 5 and reopened.last_migration["to"] == 6
         assert reopened.last_migration["backup"] is None
-        assert reopened.execute("PRAGMA user_version").fetchone()[0] == 5
+        assert reopened.execute("PRAGMA user_version").fetchone()[0] == 6
         reopened.close()
 
 
 def test_fresh_database_needs_no_backup(tmp_path):
     conn = connect(tmp_path / "new.sqlite")
     assert conn.last_migration["from"] == 0 and conn.last_migration["to"] == 5
-    assert conn.last_migration["backup"] is None and conn.execute("PRAGMA user_version").fetchone()[0] == 5
+    assert conn.last_migration["backup"] is None and conn.execute("PRAGMA user_version").fetchone()[0] == 6
     conn.close()
 
 
@@ -80,10 +80,10 @@ def test_existing_user_tables_without_companies_are_backed_up_before_schema_chan
 
     conn = connect(db)
     rep = conn.last_migration
-    assert rep["from"] == 1 and rep["to"] == 5
+    assert rep["from"] == 1 and rep["to"] == 6
     assert rep["backup"] and _db_snapshot(rep["backup"]) == before
     assert conn.execute("SELECT value FROM legacy_rows WHERE id=1").fetchone()[0] == "preserve me"
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 5
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 6
     conn.close()
 
 
@@ -116,7 +116,7 @@ def test_failed_migration_closes_connection_and_can_be_retried(tmp_path, monkeyp
     monkeypatch.setattr(migrations, "V2_TABLES", original_script)
 
     conn = connect(db)
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 5
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 6
     assert conn.execute("SELECT COUNT(*) FROM companies").fetchone()[0] == len(before[2]["companies"])
     conn.close()
     assert _db_snapshot(first_backup) == before  # retry did not overwrite the original backup
