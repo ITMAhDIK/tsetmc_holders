@@ -141,6 +141,7 @@ def _write_dataset(stage, dataset, columns, rows, partitioned=False, date_index=
     if partitioned:
         current_month=None
         bucket=[]
+        seen_months=set()
         def flush(month, items):
             path=stage/dataset/f"{dataset}_{month}.csv.gz"
             n,u=_csv_gz(path,columns,items,dataset)
@@ -149,7 +150,13 @@ def _write_dataset(stage, dataset, columns, rows, partitioned=False, date_index=
             day=str(row[date_index] or "")
             month=day[:7].replace("-","") or "undated"
             if current_month is not None and month != current_month:
+                if month <= current_month or month in seen_months:
+                    raise ExportError(
+                        f"{dataset} rows must be ordered chronologically by partition date; "
+                        f"partition {month} reappeared after {current_month}"
+                    )
                 flush(current_month,bucket)
+                seen_months.add(current_month)
                 bucket=[]
             current_month=month
             bucket.append(tuple(row))
