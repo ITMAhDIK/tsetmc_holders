@@ -71,6 +71,42 @@ def make_snapshot(path: Path) -> None:
         retrieved_at TEXT NOT NULL,quality_status TEXT NOT NULL DEFAULT 'observed',
         PRIMARY KEY(index_code,date,provider)
     );
+    CREATE TABLE instrument_investor_flow_daily (
+      ins_code TEXT NOT NULL,date TEXT NOT NULL,buy_count_individual INTEGER,buy_count_legal INTEGER,
+      sell_count_individual INTEGER,sell_count_legal INTEGER,buy_volume_individual INTEGER,buy_volume_legal INTEGER,
+      sell_volume_individual INTEGER,sell_volume_legal INTEGER,buy_value_individual NUMERIC,buy_value_legal NUMERIC,
+      sell_value_individual NUMERIC,sell_value_legal NUMERIC,net_individual_flow_value NUMERIC,
+      net_legal_flow_value NUMERIC,net_individual_flow_volume INTEGER,net_legal_flow_volume INTEGER,
+      provider TEXT NOT NULL,source_endpoint TEXT NOT NULL,source_url TEXT NOT NULL,raw_json TEXT,retrieved_at TEXT NOT NULL,
+      PRIMARY KEY(ins_code,date,provider)
+    );
+    CREATE TABLE instrument_return_daily (
+      ins_code TEXT NOT NULL,date TEXT NOT NULL,methodology_version TEXT NOT NULL,
+      price_close NUMERIC,previous_price_close NUMERIC,price_return NUMERIC,price_return_index NUMERIC,
+      cash_dividend_per_share NUMERIC,dividend_event_count INTEGER NOT NULL DEFAULT 0,
+      corporate_action_factor NUMERIC,total_return NUMERIC,total_return_index NUMERIC,
+      quality_status TEXT NOT NULL,quality_notes TEXT,calculated_at TEXT NOT NULL,
+      adjusted_close NUMERIC,total_return_source TEXT,
+      PRIMARY KEY(ins_code,date,methodology_version)
+    );
+    CREATE TABLE instrument_relative_strength_daily (
+      ins_code TEXT NOT NULL,date TEXT NOT NULL,benchmark_id TEXT NOT NULL,benchmark_type TEXT NOT NULL,
+      horizon_sessions INTEGER NOT NULL,methodology_version TEXT NOT NULL,
+      instrument_cumulative_return NUMERIC,benchmark_cumulative_return NUMERIC,relative_strength NUMERIC,
+      relative_strength_rank INTEGER,observations_count INTEGER NOT NULL,quality_status TEXT NOT NULL,
+      quality_notes TEXT,calculated_at TEXT NOT NULL,return_basis TEXT,
+      PRIMARY KEY(ins_code,date,benchmark_id,horizon_sessions,methodology_version)
+    );
+    CREATE TABLE group_rotation_daily (
+      group_level TEXT NOT NULL,group_code TEXT NOT NULL,date TEXT NOT NULL,horizon_sessions INTEGER NOT NULL,
+      benchmark_id TEXT NOT NULL,methodology_version TEXT NOT NULL,group_name TEXT,relative_strength NUMERIC,
+      rank INTEGER,rank_change INTEGER,constituents_expected INTEGER,constituents_with_data INTEGER,
+      coverage_ratio NUMERIC,quality_status TEXT NOT NULL,quality_notes TEXT,calculated_at TEXT NOT NULL,
+      group_total_return NUMERIC,cap_weighted_return NUMERIC,net_individual_flow_value NUMERIC,
+      net_legal_flow_value NUMERIC,flow_coverage_ratio NUMERIC,advance_count INTEGER,decline_count INTEGER,
+      flat_count INTEGER,rotation_state TEXT,
+      PRIMARY KEY(group_level,group_code,date,horizon_sessions,benchmark_id,methodology_version)
+    );
     CREATE TABLE trading_days (
         ins_code TEXT NOT NULL, date TEXT NOT NULL, jalali_date TEXT NOT NULL,
         is_trading_day INTEGER NOT NULL, p_closing NUMERIC, p_last NUMERIC,
@@ -168,6 +204,29 @@ def make_snapshot(path: Path) -> None:
         con.execute("INSERT INTO market_index_daily VALUES (?,?,?,?,?,?,?,?,?,?,?)",
             (code,"2026-12-01",1000,990,1010,"tsetmc","Index/GetIndexB2History",
              "https://tsetmc.example/index", "{}", "2026-12-01T10:00:00Z","observed"))
+    con.execute(
+        "INSERT INTO instrument_investor_flow_daily VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (INS,"2026-12-01",10,2,8,1,1000,500,900,400,100000,50000,90000,40000,
+         10000,10000,100,100,"brsapi","History.php?type=1","https://brsapi.example/flow",
+         "{}", "2026-12-01T10:00:00Z"),
+    )
+    con.execute(
+        "INSERT INTO instrument_return_daily VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (INS,"2026-12-01","tr-v1",100,99,0.0101,1.01,0,0,1,0.0101,1.01,
+         "observed","no verified dividend adjustment", "2026-12-01T11:00:00Z",100,"brsapi_type3_proxy"),
+    )
+    con.execute(
+        "INSERT INTO instrument_relative_strength_daily VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (INS,"2026-12-01","32097828799138957","official_price_index",21,"rs-v1",
+         0.10,0.08,0.0185,4,21,"partial","TR proxy vs price index caveat",
+         "2026-12-01T11:00:00Z","adjusted_close_proxy"),
+    )
+    con.execute(
+        "INSERT INTO group_rotation_daily VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        ("sector","10","2026-12-01",21,"32097828799138957","rotation-v1","گروه آزمون",
+         0.02,3,1,10,8,0.8,"partial","sample fixture","2026-12-01T11:00:00Z",
+         0.03,0.04,1000,2000,0.7,5,3,0,"leading"),
+    )
     con.execute(
         "INSERT INTO trading_days VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (INS,"2026-12-01","1405-09-10",1,125.5,126,124,123,127,120,10,1000,125000,
@@ -286,6 +345,25 @@ def test_export_is_read_only_and_preserves_source_evidence(tmp_path):
     }
     benchmark_rows = read_gzip_csv(next((output / "benchmarks").glob("*.csv.gz")))
     assert len(benchmark_rows) == 2
+
+    flow = read_gzip_csv(next((output / "investor_flow").glob("*.csv.gz")))
+    assert len(flow) == 1
+    assert flow[0]["net_individual_flow_value"] == "10000"
+
+    returns = read_gzip_csv(next((output / "instrument_returns").glob("*.csv.gz")))
+    assert len(returns) == 1
+    assert returns[0]["methodology_version"] == "tr-v1"
+    assert returns[0]["total_return_source"] == "brsapi_type3_proxy"
+
+    rs = read_gzip_csv(next((output / "instrument_relative_strength").glob("*.csv.gz")))
+    assert len(rs) == 1
+    assert rs[0]["benchmark_type"] == "official_price_index"
+    assert rs[0]["return_basis"] == "adjusted_close_proxy"
+
+    rotation = read_gzip_csv(next((output / "group_rotation").glob("*.csv.gz")))
+    assert len(rotation) == 1
+    assert rotation[0]["rotation_state"] == "leading"
+    assert rotation[0]["quality_status"] == "partial"
 
     unresolved_file = output / "unresolved_classification" / "unresolved_classification.csv.gz"
     assert read_gzip_csv(unresolved_file) == []
