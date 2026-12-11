@@ -17,7 +17,7 @@ INS = "1234567890123456"
 
 def make_snapshot(path: Path) -> None:
     con = sqlite3.connect(path)
-    con.execute("PRAGMA user_version=3")
+    con.execute("PRAGMA user_version=6")
     con.executescript("""
     CREATE TABLE companies (
         ins_code TEXT PRIMARY KEY, symbol TEXT NOT NULL, symbol_normalized TEXT,
@@ -35,6 +35,41 @@ def make_snapshot(path: Path) -> None:
         ins_code TEXT PRIMARY KEY, c_sec_val TEXT, l_sec_val TEXT, c_so_sec_val TEXT,
         l_so_sec_val TEXT, source_endpoint TEXT NOT NULL, source_url TEXT NOT NULL,
         raw_json TEXT, retrieved_at TEXT NOT NULL
+    );
+    CREATE TABLE instrument_classification_history (
+        ins_code TEXT NOT NULL, observed_at TEXT NOT NULL, effective_from TEXT, effective_to TEXT,
+        sector_code TEXT, sector_name TEXT, subsector_code TEXT, subsector_name TEXT,
+        membership_basis TEXT NOT NULL, quality_status TEXT NOT NULL,
+        source_endpoint TEXT NOT NULL, source_url TEXT NOT NULL, raw_json TEXT,
+        observed_date TEXT, provider TEXT NOT NULL DEFAULT 'tsetmc',
+        PRIMARY KEY(ins_code,observed_at)
+    );
+    CREATE TABLE instrument_adjusted_prices (
+        ins_code TEXT NOT NULL,date TEXT NOT NULL,open NUMERIC,high NUMERIC,low NUMERIC,
+        close NUMERIC NOT NULL,volume INTEGER,provider TEXT NOT NULL,source_endpoint TEXT NOT NULL,
+        source_url TEXT NOT NULL,raw_json TEXT,retrieved_at TEXT NOT NULL,
+        PRIMARY KEY(ins_code,date,provider)
+    );
+    CREATE TABLE instrument_adjusted_price_batches (
+        batch_id TEXT PRIMARY KEY,ins_code TEXT NOT NULL,provider TEXT NOT NULL,source_endpoint TEXT NOT NULL,
+        source_url TEXT NOT NULL,retrieved_at TEXT NOT NULL,first_date TEXT,last_date TEXT,row_count INTEGER NOT NULL,
+        content_sha256 TEXT NOT NULL,previous_batch_id TEXT,overlap_compared_rows INTEGER NOT NULL DEFAULT 0,
+        overlap_changed_rows INTEGER NOT NULL DEFAULT 0,history_revision_detected INTEGER NOT NULL DEFAULT 0,
+        semantics_status TEXT NOT NULL,snapshot_status TEXT NOT NULL
+    );
+    CREATE TABLE instrument_adjusted_price_batch_state (
+        ins_code TEXT NOT NULL,provider TEXT NOT NULL,active_batch_id TEXT NOT NULL,updated_at TEXT NOT NULL,
+        PRIMARY KEY(ins_code,provider)
+    );
+    CREATE TABLE market_indices (
+        index_code TEXT PRIMARY KEY,market TEXT NOT NULL,index_name TEXT NOT NULL,index_kind TEXT NOT NULL,
+        provider TEXT NOT NULL,active INTEGER NOT NULL DEFAULT 1,source_url TEXT,retrieved_at TEXT
+    );
+    CREATE TABLE market_index_daily (
+        index_code TEXT NOT NULL,date TEXT NOT NULL,index_close NUMERIC NOT NULL,index_low NUMERIC,index_high NUMERIC,
+        provider TEXT NOT NULL,source_endpoint TEXT NOT NULL,source_url TEXT NOT NULL,raw_json TEXT,
+        retrieved_at TEXT NOT NULL,quality_status TEXT NOT NULL DEFAULT 'observed',
+        PRIMARY KEY(index_code,date,provider)
     );
     CREATE TABLE trading_days (
         ins_code TEXT NOT NULL, date TEXT NOT NULL, jalali_date TEXT NOT NULL,
@@ -103,6 +138,36 @@ def make_snapshot(path: Path) -> None:
         (INS,"10","گروه آزمون","101","زیرگروه آزمون","Instrument/GetInstrumentIdentity",
          "https://cdn.tsetmc.com/identity", "{}", "2026-12-01T00:00:00Z"),
     )
+    con.execute(
+        "INSERT INTO instrument_classification_history VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (INS,"2026-12-01T10:00:00Z",None,None,"10","گروه آزمون","101","زیرگروه آزمون",
+         "first_observed","snapshot_only","Symbol.php","https://brsapi.example/symbol","{}", "2026-12-01","brsapi"),
+    )
+    con.execute(
+        "INSERT INTO instrument_adjusted_prices VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+        (INS,"2026-12-01",1000,1010,990,1005,100,"brsapi_candlestick_type_3",
+         "Candlestick.php?type=3","https://brsapi.example/candles","{}", "2026-12-01T10:00:00Z"),
+    )
+    con.execute(
+        "INSERT INTO instrument_adjusted_price_batches VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        ("batch-1",INS,"brsapi_candlestick_type_3","Candlestick.php?type=3",
+         "https://brsapi.example/candles","2026-12-01T10:00:00Z","2026-12-01","2026-12-01",1,
+         "abc123",None,0,0,0,"vendor_type3_components_unverified",
+         "single_response_snapshot_history_completeness_unverified"),
+    )
+    con.execute(
+        "INSERT INTO instrument_adjusted_price_batch_state VALUES (?,?,?,?)",
+        (INS,"brsapi_candlestick_type_3","batch-1","2026-12-01T10:00:00Z"),
+    )
+    for code,market,name in [
+        ("32097828799138957","TSE","شاخص کل بورس"),
+        ("43685683301327984","IFB","شاخص کل فرابورس"),
+    ]:
+        con.execute("INSERT INTO market_indices VALUES (?,?,?,?,?,?,?,?)",
+            (code,market,name,"broad_market","tsetmc",1,"https://tsetmc.example/index","2026-12-01T10:00:00Z"))
+        con.execute("INSERT INTO market_index_daily VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+            (code,"2026-12-01",1000,990,1010,"tsetmc","Index/GetIndexB2History",
+             "https://tsetmc.example/index", "{}", "2026-12-01T10:00:00Z","observed"))
     con.execute(
         "INSERT INTO trading_days VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (INS,"2026-12-01","1405-09-10",1,125.5,126,124,123,127,120,10,1000,125000,
@@ -203,6 +268,25 @@ def test_export_is_read_only_and_preserves_source_evidence(tmp_path):
     assert len(classification) == 1
     assert classification[0]["sector_code"] == "10"
 
+    membership = read_gzip_csv(output / "membership_history" / "membership_history.csv.gz")
+    assert len(membership) == 1
+    assert membership[0]["membership_basis"] == "first_observed"
+    assert membership[0]["observed_date"] == "2026-12-01"
+
+    adjusted = read_gzip_csv(next((output / "adjusted_prices").glob("*.csv.gz")))
+    assert len(adjusted) == 1
+    assert adjusted[0]["batch_id"] == "batch-1"
+    assert adjusted[0]["snapshot_status"] == "single_response_snapshot_history_completeness_unverified"
+    batches = read_gzip_csv(output / "adjusted_price_batches" / "adjusted_price_batches.csv.gz")
+    assert len(batches) == 1 and batches[0]["is_active"] == "1"
+
+    benchmark_catalog = read_gzip_csv(output / "benchmark_catalog" / "benchmark_catalog.csv.gz")
+    assert {row["index_code"] for row in benchmark_catalog} == {
+        "32097828799138957", "43685683301327984"
+    }
+    benchmark_rows = read_gzip_csv(next((output / "benchmarks").glob("*.csv.gz")))
+    assert len(benchmark_rows) == 2
+
     unresolved_file = output / "unresolved_classification" / "unresolved_classification.csv.gz"
     assert read_gzip_csv(unresolved_file) == []
 
@@ -215,7 +299,7 @@ def test_export_is_read_only_and_preserves_source_evidence(tmp_path):
     assert manifest["eligible_ordinary_equity_count"] == 1
     assert manifest["instrument_count"] == 2
     assert manifest["current_group_count"] == 1
-    assert manifest["schema_version"] == 3
+    assert manifest["schema_version"] == 6
     assert manifest["unit_verification_status"] == "unverified"
     assert manifest["currency"] == "not independently verified by the source database; do not infer currency from this export"
     assert manifest["source_database"]["journal_mode"] in {"delete", "wal"}
