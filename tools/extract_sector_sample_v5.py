@@ -210,8 +210,11 @@ def extract_sector_sample(
         if _table_exists(source, "instrument_classification_history"):
             selected_groups = [
                 dict(row) for row in source.execute(
-                    f"""SELECT sector_code AS group_code,MAX(h.sector_name) AS group_name,
+                    f"""SELECT h.sector_code AS group_code,MAX(h.sector_name) AS group_name,
                                COUNT(DISTINCT h.ins_code) AS instruments,
+                               COUNT(DISTINCT CASE WHEN e.market='TSE' THEN h.ins_code END) AS tse_instruments,
+                               COUNT(DISTINCT CASE WHEN e.market='IFB' THEN h.ins_code END) AS ifb_instruments,
+                               COUNT(DISTINCT CASE WHEN e.market='IFB_BASE' THEN h.ins_code END) AS ifb_base_instruments,
                                COUNT(DISTINCT CASE WHEN e.market IN ('TSE','IFB','IFB_BASE') THEN e.market END)
                                    AS market_count
                         FROM instrument_classification_history h
