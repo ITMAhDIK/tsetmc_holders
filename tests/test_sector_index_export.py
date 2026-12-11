@@ -378,6 +378,7 @@ def test_export_is_read_only_and_preserves_source_evidence(tmp_path):
     assert manifest["instrument_count"] == 2
     assert manifest["current_group_count"] == 1
     assert manifest["schema_version"] == 6
+    assert manifest["contract_version"] == "1.2"
     assert manifest["unit_verification_status"] == "unverified"
     assert manifest["currency"] == "not independently verified by the source database; do not infer currency from this export"
     assert manifest["source_database"]["journal_mode"] in {"delete", "wal"}
