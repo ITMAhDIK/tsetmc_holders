@@ -327,6 +327,20 @@ CREATE TABLE IF NOT EXISTS market_index_daily (
 );
 
 CREATE INDEX IF NOT EXISTS idx_market_index_daily_date ON market_index_daily(date,index_code);
+CREATE TABLE IF NOT EXISTS brsapi_index_snapshots (
+ index_type INTEGER NOT NULL, index_name TEXT NOT NULL, observed_at TEXT NOT NULL,
+ observed_date TEXT, observed_time TEXT, state TEXT, index_value NUMERIC,
+ index_change NUMERIC, index_change_percent NUMERIC, index_equal_weight NUMERIC,
+ index_equal_weight_change NUMERIC, market_value NUMERIC, market_value_main NUMERIC,
+ market_value_base NUMERIC, trades_count INTEGER, volume INTEGER, value NUMERIC,
+ source_url TEXT NOT NULL, raw_json TEXT, retrieved_at TEXT NOT NULL,
+ PRIMARY KEY(index_type,index_name,observed_at)
+);
+
+CREATE TABLE IF NOT EXISTS brsapi_request_usage (
+ request_date TEXT PRIMARY KEY, request_count INTEGER NOT NULL DEFAULT 0,
+ updated_at TEXT NOT NULL
+);
 """
 
 V6_TABLES = """
@@ -365,19 +379,3 @@ CREATE INDEX IF NOT EXISTS idx_adjusted_price_batch_state_active
  ON instrument_adjusted_price_batch_state(active_batch_id);
 """
 
-
-CREATE TABLE IF NOT EXISTS brsapi_index_snapshots (
- index_type INTEGER NOT NULL, index_name TEXT NOT NULL, observed_at TEXT NOT NULL,
- observed_date TEXT, observed_time TEXT, state TEXT, index_value NUMERIC,
- index_change NUMERIC, index_change_percent NUMERIC, index_equal_weight NUMERIC,
- index_equal_weight_change NUMERIC, market_value NUMERIC, market_value_main NUMERIC,
- market_value_base NUMERIC, trades_count INTEGER, volume INTEGER, value NUMERIC,
- source_url TEXT NOT NULL, raw_json TEXT, retrieved_at TEXT NOT NULL,
- PRIMARY KEY(index_type,index_name,observed_at)
-);
-
-CREATE TABLE IF NOT EXISTS brsapi_request_usage (
- request_date TEXT PRIMARY KEY, request_count INTEGER NOT NULL DEFAULT 0,
- updated_at TEXT NOT NULL
-);
-"""
