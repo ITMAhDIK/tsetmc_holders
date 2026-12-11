@@ -247,6 +247,106 @@ def export_bundle(snapshot_db,output_dir,*,start_date=None,end_date=None,group_c
             else:
                 classification_rows=[]
             files+=_write_dataset(stage,"classifications",CLASSIFICATION_COLUMNS,classification_rows)
+
+            # Full point-in-time classification observations. These are
+            # observations, not verified legal effective dates unless the
+            # membership_basis explicitly says so.
+            if _exists(conn,"instrument_classification_history"):
+                hcols=_cols(conn,"instrument_classification_history")
+                observed_date_expr=(
+                    "COALESCE("+_expr(hcols,"observed_date").split(" AS ")[0]+",substr(ih.observed_at,1,10))"
+                    if "observed_date" in hcols else "substr(ih.observed_at,1,10)"
+                )
+                membership_q="""SELECT ih.ins_code,ih.observed_at,"""+observed_date_expr+""",
+                    """+",".join(_expr(hcols,name,f"_{name}").replace(f" AS _{name}", "") for name in ())+"""
+                    ih.effective_from,ih.effective_to,ih.sector_code,ih.sector_name,
+                    ih.subsector_code,ih.subsector_name,ih.membership_basis,ih.quality_status,
+                    """+_expr(hcols,"provider","provider").replace(" AS provider","")+""",
+                    ih.source_endpoint,ih.source_url,ih.raw_json
+                    FROM instrument_classification_history ih
+                    WHERE ih.ins_code IN (""" + _ph(ids) + """)
+                    ORDER BY ih.ins_code,ih.observed_at"""
+                files+=_write_dataset(stage,"membership_history",MEMBERSHIP_COLUMNS,
+                                       conn.execute(membership_q,ids),True,2)
+            else:
+                files+=_write_dataset(stage,"membership_history",MEMBERSHIP_COLUMNS,[])
+
+            # Export the active adjusted-candle response and its download
+            # identity. Legacy type-3 rows without batch lineage are labelled
+            # rather than silently treated as a coherent single download.
+            if _exists(conn,"instrument_adjusted_prices"):
+                has_batch_state=_exists(conn,"instrument_adjusted_price_batch_state")
+                has_batches=_exists(conn,"instrument_adjusted_price_batches")
+                if has_batch_state and has_batches:
+                    batch_join=""" LEFT JOIN instrument_adjusted_price_batch_state s
+                                      ON s.ins_code=p.ins_code AND s.provider=p.provider
+                                  LEFT JOIN instrument_adjusted_price_batches b
+                                      ON b.batch_id=s.active_batch_id """
+                    batch_select="""b.batch_id,s.active_batch_id,b.first_date,b.last_date,b.row_count,
+                        b.content_sha256,b.previous_batch_id,b.overlap_compared_rows,
+                        b.overlap_changed_rows,b.history_revision_detected,b.semantics_status,
+                        COALESCE(b.snapshot_status,'legacy_unversioned_or_no_active_batch')"""
+                else:
+                    batch_join=""
+                    batch_select="""NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,
+                        'legacy_unversioned_or_no_active_batch'"""
+                adjusted_range,adjusted_args=_range("date",start,end,"p")
+                adjusted_q="""SELECT p.ins_code,COALESCE(e.symbol,c.symbol),p.date,p.open,p.high,p.low,
+                    p.close,p.volume,p.provider,p.source_endpoint,p.source_url,p.retrieved_at,"""+batch_select+"""
+                    FROM instrument_adjusted_prices p
+                    LEFT JOIN companies c ON c.ins_code=p.ins_code
+                    LEFT JOIN equity_universe e ON e.ins_code=p.ins_code
+                    """+batch_join+"""
+                    WHERE p.ins_code IN ("""+_ph(ids)+")"+adjusted_range+"""
+                    ORDER BY p.date,p.ins_code,p.provider"""
+                files+=_write_dataset(stage,"adjusted_prices",ADJUSTED_PRICE_COLUMNS,
+                                       conn.execute(adjusted_q,list(ids)+adjusted_args),True,2)
+            else:
+                files+=_write_dataset(stage,"adjusted_prices",ADJUSTED_PRICE_COLUMNS,[])
+
+            if _exists(conn,"instrument_adjusted_price_batches"):
+                batch_filters=["b.ins_code IN ("+_ph(ids)+")"]
+                batch_args=list(ids)
+                if start:
+                    batch_filters.append("(b.last_date IS NULL OR b.last_date>=?)"); batch_args.append(start)
+                if end:
+                    batch_filters.append("(b.first_date IS NULL OR b.first_date<=?)"); batch_args.append(end)
+                batch_q="""SELECT b.batch_id,b.ins_code,COALESCE(e.symbol,c.symbol),b.provider,
+                    b.source_endpoint,b.source_url,b.retrieved_at,b.first_date,b.last_date,b.row_count,
+                    b.content_sha256,b.previous_batch_id,b.overlap_compared_rows,b.overlap_changed_rows,
+                    b.history_revision_detected,b.semantics_status,b.snapshot_status,
+                    CASE WHEN s.active_batch_id=b.batch_id THEN 1 ELSE 0 END
+                    FROM instrument_adjusted_price_batches b
+                    LEFT JOIN companies c ON c.ins_code=b.ins_code
+                    LEFT JOIN equity_universe e ON e.ins_code=b.ins_code
+                    LEFT JOIN instrument_adjusted_price_batch_state s
+                      ON s.ins_code=b.ins_code AND s.provider=b.provider
+                    WHERE """+" AND ".join(batch_filters)+"""
+                    ORDER BY b.ins_code,b.provider,b.retrieved_at,b.batch_id"""
+                files+=_write_dataset(stage,"adjusted_price_batches",ADJUSTED_BATCH_COLUMNS,
+                                       conn.execute(batch_q,batch_args))
+            else:
+                files+=_write_dataset(stage,"adjusted_price_batches",ADJUSTED_BATCH_COLUMNS,[])
+
+            if _exists(conn,"market_indices"):
+                bm_q="""SELECT index_code,market,index_name,index_kind,provider,active,source_url,retrieved_at
+                    FROM market_indices WHERE index_code IN ("""+",".join("?" for _ in BENCHMARK_CODES)+") ORDER BY index_code"""
+                files+=_write_dataset(stage,"benchmark_catalog",BENCHMARK_META_COLUMNS,
+                                       conn.execute(bm_q,BENCHMARK_CODES))
+            else:
+                files+=_write_dataset(stage,"benchmark_catalog",BENCHMARK_META_COLUMNS,[])
+            if _exists(conn,"market_index_daily"):
+                bm_range,bm_args=_range("date",start,end,"m")
+                bm_q="""SELECT m.index_code,m.date,m.index_close,m.index_low,m.index_high,m.provider,
+                    m.source_endpoint,m.source_url,m.retrieved_at,m.quality_status
+                    FROM market_index_daily m
+                    WHERE m.index_code IN ("""+",".join("?" for _ in BENCHMARK_CODES)+")"+bm_range+"""
+                    ORDER BY m.date,m.index_code,m.provider"""
+                files+=_write_dataset(stage,"benchmarks",BENCHMARK_COLUMNS,
+                                       conn.execute(bm_q,list(BENCHMARK_CODES)+bm_args),True,1)
+            else:
+                files+=_write_dataset(stage,"benchmarks",BENCHMARK_COLUMNS,[])
+
             id_clause="ins_code IN ("+_ph(ids)+")"
             prange,pargs=_range("date",start,end,"t")
             q="""SELECT t.ins_code,COALESCE(e.symbol,c.symbol),c.cisin,t.date,t.jalali_date,
