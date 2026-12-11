@@ -12,7 +12,7 @@ import datetime as dt
 import sqlite3
 from pathlib import Path
 
-TARGET_VERSION = 5
+TARGET_VERSION = 6
 
 V2_TABLES = """
 CREATE TABLE IF NOT EXISTS source_observations (
@@ -192,6 +192,29 @@ def backup_database(conn: sqlite3.Connection, path: str | Path, from_version: in
     return dest
 
 
+
+V6_TABLES = """
+CREATE TABLE IF NOT EXISTS instrument_adjusted_price_downloads (
+ download_id TEXT PRIMARY KEY,
+ ins_code TEXT NOT NULL,
+ provider TEXT NOT NULL,
+ source_endpoint TEXT NOT NULL,
+ source_url TEXT NOT NULL,
+ retrieved_at TEXT NOT NULL,
+ row_count INTEGER NOT NULL CHECK(row_count > 0),
+ first_date TEXT NOT NULL,
+ last_date TEXT NOT NULL,
+ content_sha256 TEXT NOT NULL,
+ response_type TEXT NOT NULL DEFAULT '3',
+ status TEXT NOT NULL DEFAULT 'complete',
+ UNIQUE(ins_code,provider,download_id)
+);
+CREATE INDEX IF NOT EXISTS idx_adjusted_price_downloads_instrument
+ ON instrument_adjusted_price_downloads(ins_code,provider,retrieved_at);
+CREATE INDEX IF NOT EXISTS idx_adjusted_prices_download_id
+ ON instrument_adjusted_prices(download_id);
+"""
+
 def migrate(conn: sqlite3.Connection, path: str | Path, existing_db: bool,
             backup_path: Path | None = None) -> dict:
     """Bring an open connection to TARGET_VERSION and return its migration report.
@@ -229,6 +252,13 @@ def migrate(conn: sqlite3.Connection, path: str | Path, existing_db: bool,
                 if name not in have:
                     conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}")
         conn.executescript(V5_TABLES)
+        # V6 records one immutable receipt per complete type-3 response and tags
+        # every current adjusted-candle row with that download. Existing v5 rows
+        # remain NULL-tagged and are deliberately classified as legacy/unverified.
+        adjusted_columns = _columns(conn, "instrument_adjusted_prices")
+        if "download_id" not in adjusted_columns:
+            conn.execute("ALTER TABLE instrument_adjusted_prices ADD COLUMN download_id TEXT")
+        conn.executescript(V6_TABLES)
         conn.execute(f"PRAGMA user_version={TARGET_VERSION}")
     return report
 
