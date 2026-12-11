@@ -373,6 +373,111 @@ def export_bundle(snapshot_db,output_dir,*,start_date=None,end_date=None,group_c
             else:
                 files+=_write_dataset(stage,"benchmarks",BENCHMARK_COLUMNS,[])
 
+            # Export the already-persisted per-instrument return, relative-strength,
+            # investor-flow and group-rotation analytics. Methodology/version and
+            # quality fields remain attached; this exporter never recalculates them.
+            if _exists(conn,"instrument_investor_flow_daily"):
+                fcols=_cols(conn,"instrument_investor_flow_daily")
+                flow_fields=[
+                    ("ins_code","ins_code"),("date","date_gregorian"),
+                    ("buy_count_individual","buy_count_individual"),("buy_count_legal","buy_count_legal"),
+                    ("sell_count_individual","sell_count_individual"),("sell_count_legal","sell_count_legal"),
+                    ("buy_volume_individual","buy_volume_individual"),("buy_volume_legal","buy_volume_legal"),
+                    ("sell_volume_individual","sell_volume_individual"),("sell_volume_legal","sell_volume_legal"),
+                    ("buy_value_individual","buy_value_individual"),("buy_value_legal","buy_value_legal"),
+                    ("sell_value_individual","sell_value_individual"),("sell_value_legal","sell_value_legal"),
+                    ("net_individual_flow_value","net_individual_flow_value"),("net_legal_flow_value","net_legal_flow_value"),
+                    ("net_individual_flow_volume","net_individual_flow_volume"),("net_legal_flow_volume","net_legal_flow_volume"),
+                    ("provider","provider"),("source_endpoint","source_endpoint"),("source_url","source_url"),
+                    ("raw_json","raw_json"),("retrieved_at","retrieved_at")
+                ]
+                flow_select=[_expr(fcols,src,alias) for src,alias in flow_fields]
+                frange,fargs=_range("date",start,end,"f")
+                flow_q=("SELECT "+",".join(flow_select)+
+                    " FROM instrument_investor_flow_daily f WHERE f.ins_code IN ("+
+                    _ph(ids)+")"+frange+" ORDER BY f.date,f.ins_code,f.provider")
+                files+=_write_dataset(stage,"investor_flow",FLOW_COLUMNS,
+                                      conn.execute(flow_q,list(ids)+fargs),True,1)
+            else:
+                files+=_write_dataset(stage,"investor_flow",FLOW_COLUMNS,[],True,1)
+
+            if _exists(conn,"instrument_return_daily"):
+                rcols=_cols(conn,"instrument_return_daily")
+                return_fields=[
+                    ("ins_code","ins_code"),("date","date_gregorian"),("methodology_version","methodology_version"),
+                    ("price_close","price_close"),("previous_price_close","previous_price_close"),
+                    ("price_return","price_return"),("price_return_index","price_return_index"),
+                    ("cash_dividend_per_share","cash_dividend_per_share"),("dividend_event_count","dividend_event_count"),
+                    ("corporate_action_factor","corporate_action_factor"),("total_return","total_return"),
+                    ("total_return_index","total_return_index"),("quality_status","quality_status"),
+                    ("quality_notes","quality_notes"),("calculated_at","calculated_at"),
+                    ("adjusted_close","adjusted_close"),("total_return_source","total_return_source")
+                ]
+                return_select=[_expr(rcols,src,alias) for src,alias in return_fields]
+                rrange,rargs=_range("date",start,end,"r")
+                return_q=("SELECT "+",".join(return_select)+
+                    " FROM instrument_return_daily r WHERE r.ins_code IN ("+
+                    _ph(ids)+")"+rrange+" ORDER BY r.date,r.ins_code,r.methodology_version")
+                files+=_write_dataset(stage,"instrument_returns",RETURN_COLUMNS,
+                                      conn.execute(return_q,list(ids)+rargs),True,1)
+            else:
+                files+=_write_dataset(stage,"instrument_returns",RETURN_COLUMNS,[],True,1)
+
+            if _exists(conn,"instrument_relative_strength_daily"):
+                rscols=_cols(conn,"instrument_relative_strength_daily")
+                rs_fields=[
+                    ("ins_code","ins_code"),("date","date_gregorian"),("benchmark_id","benchmark_id"),
+                    ("benchmark_type","benchmark_type"),("horizon_sessions","horizon_sessions"),
+                    ("methodology_version","methodology_version"),("instrument_cumulative_return","instrument_cumulative_return"),
+                    ("benchmark_cumulative_return","benchmark_cumulative_return"),("relative_strength","relative_strength"),
+                    ("relative_strength_rank","relative_strength_rank"),("observations_count","observations_count"),
+                    ("quality_status","quality_status"),("quality_notes","quality_notes"),
+                    ("calculated_at","calculated_at"),("return_basis","return_basis")
+                ]
+                rs_select=[_expr(rscols,src,alias) for src,alias in rs_fields]
+                rsrange,rsargs=_range("date",start,end,"rs")
+                rs_q=("SELECT "+",".join(rs_select)+
+                    " FROM instrument_relative_strength_daily rs WHERE rs.ins_code IN ("+
+                    _ph(ids)+")"+rsrange+
+                    " ORDER BY rs.date,rs.ins_code,rs.benchmark_id,rs.horizon_sessions,rs.methodology_version")
+                files+=_write_dataset(stage,"instrument_relative_strength",RS_COLUMNS,
+                                      conn.execute(rs_q,list(ids)+rsargs),True,1)
+            else:
+                files+=_write_dataset(stage,"instrument_relative_strength",RS_COLUMNS,[],True,1)
+
+            if _exists(conn,"group_rotation_daily"):
+                gcols=_cols(conn,"group_rotation_daily")
+                rotation_fields=[
+                    ("group_level","group_level"),("group_code","group_code"),("date","date_gregorian"),
+                    ("horizon_sessions","horizon_sessions"),("benchmark_id","benchmark_id"),
+                    ("methodology_version","methodology_version"),("group_name","group_name"),
+                    ("relative_strength","relative_strength"),("rank","rank"),("rank_change","rank_change"),
+                    ("constituents_expected","constituents_expected"),("constituents_with_data","constituents_with_data"),
+                    ("coverage_ratio","coverage_ratio"),("quality_status","quality_status"),
+                    ("quality_notes","quality_notes"),("calculated_at","calculated_at"),
+                    ("group_total_return","group_total_return"),("cap_weighted_return","cap_weighted_return"),
+                    ("net_individual_flow_value","net_individual_flow_value"),("net_legal_flow_value","net_legal_flow_value"),
+                    ("flow_coverage_ratio","flow_coverage_ratio"),("advance_count","advance_count"),
+                    ("decline_count","decline_count"),("flat_count","flat_count"),("rotation_state","rotation_state")
+                ]
+                rotation_select=[_expr(gcols,src,alias) for src,alias in rotation_fields]
+                gfilters=[]; gargs=[]
+                if start:
+                    gfilters.append("g.date>=?"); gargs.append(start)
+                if end:
+                    gfilters.append("g.date<=?"); gargs.append(end)
+                if group_codes:
+                    gfilters.append("g.group_code IN ("+",".join("?" for _ in group_codes)+")")
+                    gargs.extend(group_codes)
+                gwhere=(" WHERE "+" AND ".join(gfilters)) if gfilters else ""
+                rotation_q=("SELECT "+",".join(rotation_select)+
+                    " FROM group_rotation_daily g"+gwhere+
+                    " ORDER BY g.date,g.group_level,g.group_code,g.horizon_sessions,g.benchmark_id,g.methodology_version")
+                files+=_write_dataset(stage,"group_rotation",ROTATION_COLUMNS,
+                                      conn.execute(rotation_q,gargs),True,2)
+            else:
+                files+=_write_dataset(stage,"group_rotation",ROTATION_COLUMNS,[],True,2)
+
             id_clause="ins_code IN ("+_ph(ids)+")"
             prange,pargs=_range("date",start,end,"t")
             q="""SELECT t.ins_code,COALESCE(e.symbol,c.symbol),c.cisin,t.date,t.jalali_date,
