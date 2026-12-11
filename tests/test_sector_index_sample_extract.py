@@ -92,6 +92,11 @@ def make_snapshot(path: Path) -> None:
       retrieved_at TEXT NOT NULL,quality_status TEXT NOT NULL DEFAULT 'observed',
       PRIMARY KEY(index_code,date,provider)
     );
+
+    CREATE TABLE group_rotation_daily (
+      group_level TEXT NOT NULL,group_code TEXT NOT NULL,date TEXT NOT NULL,
+      rank INTEGER,quality_status TEXT,PRIMARY KEY(group_level,group_code,date)
+    );
     """)
     companies = [
       (INS_TSE,"TSE27","TSE27","تسه","IR-TSE",1000,None,None,None),
@@ -141,6 +146,10 @@ def make_snapshot(path: Path) -> None:
       "INSERT INTO instrument_adjusted_price_batch_state VALUES (?,?,?,?)",
       (INS_TSE,"brsapi_candlestick_type_3","batch-1","2026-12-01T10:00:00Z"),
     )
+    con.executemany("INSERT INTO group_rotation_daily VALUES (?,?,?,?,?)", [
+      ("sector","27","2026-12-01",1,"partial"),
+      ("sector","28","2026-12-01",2,"partial"),
+    ])
     for code,market,name in [
       ("32097828799138957","TSE","شاخص کل بورس"),
       ("43685683301327984","IFB","شاخص کل فرابورس"),
@@ -175,6 +184,8 @@ def test_extracts_complete_mixed_market_group_and_preserves_source(tmp_path):
         assert con.execute("SELECT COUNT(*) FROM instrument_classification_history").fetchone()[0] == 2
         assert con.execute("SELECT COUNT(*) FROM instrument_adjusted_prices").fetchone()[0] == 1
         assert con.execute("SELECT COUNT(*) FROM instrument_adjusted_price_batches").fetchone()[0] == 1
+        assert con.execute("SELECT COUNT(*) FROM group_rotation_daily").fetchone()[0] == 1
+        assert con.execute("SELECT group_code FROM group_rotation_daily").fetchone()[0] == "27"
         assert {r[0] for r in con.execute("SELECT index_code FROM market_index_daily")} == {
             "32097828799138957","43685683301327984"
         }
