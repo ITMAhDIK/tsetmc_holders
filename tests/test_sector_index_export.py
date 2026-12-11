@@ -528,3 +528,21 @@ def test_partitioned_export_rejects_nonchronological_months_instead_of_overwriti
     assert january.is_file()
     assert len(read_gzip_csv(january)) == 1
     assert not (tmp_path / "membership_history" / "membership_history_202602.csv.gz").exists()
+
+
+
+def test_membership_history_respects_requested_date_bounds(tmp_path):
+    source = tmp_path / "snapshot.sqlite"
+    make_snapshot(source)
+    with sqlite3.connect(source) as con:
+        con.execute(
+            "INSERT INTO instrument_classification_history VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (INS,"2026-12-03T10:00:00Z",None,None,"10","گروه آزمون","101","زیرگروه آزمون",
+             "first_observed","snapshot_only","Symbol.php","https://brsapi.example/symbol",
+             "{}", "2026-12-03","brsapi"),
+        )
+    output = tmp_path / "bounded-bundle"
+    export_bundle(source, output, start_date="2026-12-02", end_date="2026-12-03")
+    membership = read_gzip_csv(next((output / "membership_history").glob("*.csv.gz")))
+    assert len(membership) == 1
+    assert membership[0]["observed_date"] == "2026-12-03"
