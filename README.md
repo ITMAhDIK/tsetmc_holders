@@ -271,7 +271,7 @@ python main.py --rebuild-analytics
 python main.py --rebuild-analytics --limit 50
 ```
 
-This command is local-only. It rebuilds raw-price return, adjusted total-return proxy, benchmark-relative strength from raw TSETMC price returns versus same-market official price-index returns (21/63/126/252 sessions), cross-sectional RS ranks, and sector/subsector rotation. Group rotation keeps that price-basis RS separate from its equal-weight and previous-session market-cap-weighted type-3 adjusted-return components, investor flows, and advance/decline/flat counts. Latest-known group membership is carried forward only from its observation date until a newer observation; it is never backfilled into earlier sessions. If the date-specific eligible constituent denominator is not independently verified, group output remains marked partial.
+This command is local-only. It rebuilds raw-price return, adjusted total-return proxy, benchmark-relative strength from raw TSETMC price returns versus percentage changes in the same-market official TSETMC index-level series (21/63/126/252 sessions; the benchmark's dividend/adjustment treatment is not independently verified), cross-sectional RS ranks, and sector/subsector rotation. Group rotation keeps that price-basis RS separate from its equal-weight and previous-session market-cap-weighted type-3 adjusted-return components, investor flows, and advance/decline/flat counts. Latest-known group membership is carried forward only from its observation date until a newer observation; it is never backfilled into earlier sessions. If the date-specific eligible constituent denominator is not independently verified, group output remains marked partial.
 
 ### New schema v6 datasets
 
